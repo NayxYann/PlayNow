@@ -30,13 +30,7 @@ fn main() -> eframe::Result {
     // (utilisé pour l'AppImage Linux et pour assets/playnow.ico, icône Windows).
     if let Some(i) = args.iter().position(|a| a == "--export-icon") {
         let path = args.get(i + 1).map(String::as_str).unwrap_or("playnow.png");
-        let render = |size: u32| {
-            icon::rgba(
-                size,
-                egui::Color32::from_rgb(59, 130, 246),
-                egui::Color32::WHITE,
-            )
-        };
+        let render = |size: u32| icon::rgba(size, icon::BRAND, egui::Color32::WHITE);
         let ok = if path.to_ascii_lowercase().ends_with(".ico") {
             // Fichier .ico Windows : plusieurs tailles, pour rester net partout (barre des
             // tâches, explorateur, raccourcis).
@@ -94,11 +88,7 @@ fn main() -> eframe::Result {
     let settings = config::load_settings();
     let start_hidden = autostarted && settings.start_minimized && settings.tray_enabled;
 
-    // Icône de la fenêtre aux couleurs du thème (le mode « Système » est supposé sombre
-    // ici ; l'icône est recolorée dès que la fenêtre connaît le vrai thème).
-    let dark = settings.theme_mode != theme::ThemeMode::Clair;
-    let pal = theme::palette(settings.theme_color, dark, settings.custom_color32());
-    let (accent, on_accent) = (pal.accent, pal.on_accent);
+    // Icône de la fenêtre (et de la barre des tâches) : le bleu de DualVoice.
     let size = 64;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -108,7 +98,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_visible(!start_hidden)
             .with_icon(Arc::new(egui::IconData {
-                rgba: icon::rgba(size, accent, on_accent),
+                rgba: icon::rgba(size, icon::BRAND, egui::Color32::WHITE),
                 width: size,
                 height: size,
             })),

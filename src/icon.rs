@@ -1,9 +1,13 @@
-//! Icône de PlayNow, dessinée par le code : un carré arrondi de la couleur du thème avec un
+//! Icône de PlayNow, dessinée par le code : un carré arrondi bleu (celui de DualVoice) avec un
 //! triangle « lecture » blanc. Même gabarit que l'icône de DualVoice (marge de 4 %, coins
 //! arrondis, couleur unie, symbole blanc), pour la fenêtre, la zone de notification,
 //! l'exécutable Windows et l'AppImage.
 
 use eframe::egui::Color32;
+
+/// Bleu de l'icône, le même que celui de DualVoice : partout (fenêtre, zone de notification,
+/// logo, exécutable, installeur), quel que soit le thème.
+pub const BRAND: Color32 = Color32::from_rgb(59, 130, 246);
 
 /// Pixels RGBA (non prémultipliés) d'une icône carrée de `size` pixels.
 ///

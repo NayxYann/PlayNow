@@ -944,7 +944,7 @@ impl PlayNowApp {
             let (r, logo) = ui.allocate_exact_size(vec2(132.0, BAR_H), Sense::click());
             let icon_rect =
                 Rect::from_center_size(Pos2::new(r.left() + 14.0, r.center().y), vec2(28.0, 28.0));
-            let accent = p().accent;
+            let accent = crate::icon::BRAND;
             if self.logo.as_ref().is_none_or(|(c, _)| *c != accent) {
                 let size = 64;
                 let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -3062,7 +3062,7 @@ fn media_key(id: &str, kind: MediaKind) -> String {
 
 /// Couleurs de l'icône de l'application pour le thème actuel.
 fn icon_colors() -> (Color32, Color32) {
-    (p().accent, p().on_accent)
+    (crate::icon::BRAND, Color32::WHITE)
 }
 
 fn phase_color(phase: Phase) -> Color32 {

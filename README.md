@@ -10,7 +10,7 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 - **Jaquettes et icônes automatiques sans configuration** : images officielles (launcher, exécutable du jeu, client et boutique Steam) ; à la main : fichier, image collée ou lien.
 - **Rangement par source**, temps de jeu, jeux récents.
 - **Zone de notification** (un clic affiche, un autre cache) et **démarrage avec le système**.
-- **Thèmes** : clair, sombre ou système × gris (par défaut), bleu, vert, rose ou **personnalisé** (n'importe quelle couleur). L'icône de l'application et celle de la zone de notification prennent la couleur du thème.
+- **Thèmes** : clair, sombre ou système × gris (par défaut), bleu, vert, rose ou **personnalisé** (n'importe quelle couleur).
 - **Interface moderne et légère** : police Inter et icônes Lucide embarquées (environ 150 Ko en tout).
 
 Écrit en Rust avec [egui](https://github.com/emilk/egui) : un seul exécutable, léger et rapide. Polices : [Inter](https://rsms.me/inter/) (OFL) et [Lucide](https://lucide.dev) (ISC), voir `assets/fonts`.
