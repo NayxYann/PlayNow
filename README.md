@@ -72,7 +72,7 @@ Un bandeau en haut de la bibliothèque, et un badge sur la jaquette, indiquent l
 
 Pour repérer le jeu, PlayNow regarde les processus lancés depuis son dossier d'installation. Pour Steam, il demande aussi directement à Steam quel jeu tourne (`RunningAppID`). Steam est d'abord fermé proprement (`steam://exit`, puis `steam -shutdown`), et arrêté de force seulement s'il refuse. Chaque étape est notée dans le **journal** (*Paramètres → À propos → Ouvrir le journal*).
 
-Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notification** quand le jeu apparaît, puis **revient** à la fin de la partie. Le temps de jeu de chaque partie est ajouté au total du jeu.
+Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notification** quand le jeu apparaît, puis **revient au premier plan dès que le jeu se ferme** (avant la fermeture du launcher, pour voir le compte à rebours). Le temps de jeu de chaque partie est ajouté au total du jeu.
 
 ### Jaquettes et icônes
 

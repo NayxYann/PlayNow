@@ -214,6 +214,10 @@ pub struct PlayNowApp {
     tray_rx: Receiver<TrayCommand>,
     window_hidden: bool,
     window_minimized: bool,
+    /// Fenêtre mise « toujours au-dessus » un court instant pour revenir au premier plan
+    /// (Windows refuse sinon qu'une application en arrière-plan passe devant) : à quel moment
+    /// la remettre en mode normal.
+    unpin_at: Option<Instant>,
     /// Thème appliqué (couleur, sombre ?), pour suivre le thème du système.
     applied_theme: Option<(ThemeColor, bool, Color32)>,
     /// La fenêtre a été cachée/réduite par PlayNow au lancement d'un jeu.
@@ -273,6 +277,7 @@ impl PlayNowApp {
             tray_tx,
             tray_rx,
             window_hidden: start_hidden,
+            unpin_at: None,
             window_minimized: false,
             applied_theme: None,
             hidden_for_game: false,
@@ -365,6 +370,18 @@ impl PlayNowApp {
         self.ctx.send_viewport_cmd(ViewportCommand::Focus);
         self.window_hidden = false;
         self.hidden_for_game = false;
+    }
+
+    /// Ramène PlayNow devant les autres fenêtres (fin de partie). Windows empêche une
+    /// application en arrière-plan de prendre le premier plan : la fenêtre passe un court
+    /// instant « toujours au-dessus », puis redevient normale.
+    fn bring_to_front(&mut self) {
+        self.show_window();
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.unpin_at = Some(Instant::now() + Duration::from_millis(600));
+        self.ctx.request_repaint_after(Duration::from_millis(650));
     }
 
     fn hide_window(&mut self) {
@@ -562,6 +579,18 @@ impl PlayNowApp {
                     g.playtime_secs += seconds;
                 }
                 config::save_library(&self.games);
+                // Le jeu est fermé : PlayNow revient tout de suite (sans attendre la
+                // fermeture du launcher), pour qu'on voie le compte à rebours.
+                let other_running = self
+                    .sessions
+                    .iter()
+                    .any(|(k, s)| *k != id && matches!(s.phase, Phase::Waiting | Phase::Playing));
+                if self.hidden_for_game && !other_running {
+                    if self.settings.restore_on_game_end {
+                        self.bring_to_front();
+                    }
+                    self.hidden_for_game = false;
+                }
             }
             RunEvent::Closing { id, delay, .. } => {
                 if let Some(s) = self.sessions.get_mut(&id) {
@@ -641,7 +670,7 @@ impl PlayNowApp {
                 }
                 if self.hidden_for_game && self.sessions.is_empty() {
                     if self.settings.restore_on_game_end {
-                        self.show_window();
+                        self.bring_to_front();
                     }
                     self.hidden_for_game = false;
                 }
@@ -2807,6 +2836,14 @@ impl eframe::App for PlayNowApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.window_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         self.poll_background();
+        if let Some(at) = self.unpin_at {
+            if Instant::now() >= at {
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                self.unpin_at = None;
+            } else {
+                ctx.request_repaint_after(at - Instant::now());
+            }
+        }
 
         // Thème : réappliqué si le réglage ou le mode clair/sombre du système change.
         let wanted = (
