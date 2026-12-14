@@ -7,7 +7,7 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 - **Programmes associés** : lance un outil en même temps qu'un jeu (ex. Porofessor avec League of Legends) et ferme-le à la fin.
 - **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
 - **Le launcher se ferme tout seul** quand tu quittes le jeu, après un délai réglable.
-- **Jaquettes automatiques sans configuration** : jaquette du client Steam, image officielle de la boutique Steam, ou recherche d'images « nom du jeu cover » comme Playnite.
+- **Jaquettes et icônes automatiques sans configuration** : images officielles (launcher, exécutable du jeu, client et boutique Steam) ; à la main : fichier, image collée ou lien.
 - **Rangement par source**, temps de jeu, jeux récents.
 - **Zone de notification** (un clic affiche, un autre cache) et **démarrage avec le système**.
 - **Thèmes** : clair, sombre ou système × gris (par défaut), bleu, vert, rose ou **personnalisé** (n'importe quelle couleur). L'icône de l'application et celle de la zone de notification prennent la couleur du thème.
@@ -76,31 +76,24 @@ Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notifi
 
 ### Jaquettes et icônes
 
-Chaque jeu a une **jaquette** et une **icône**. *Clic droit → Jaquette et icône…* ouvre une fenêtre inspirée de l'onglet Média de Playnite : un aperçu de chaque image, sa taille en pixels, et cinq boutons :
+Chaque jeu a une **jaquette** et une **icône**. *Clic droit → Jaquette et icône…* ouvre une fenêtre avec une case pour chacune : l'aperçu, sa taille en pixels, son origine (*Automatique* ou *Choisie*) et les actions :
 
 | Bouton | Action |
 |---|---|
-| ＋ | Choisir un fichier sur l'ordinateur (pour l'icône, on peut aussi choisir un `.exe` : son icône est extraite) |
-| 🔗 | Depuis un lien (adresse web ou chemin) |
-| 🗑 | Retirer l'image |
-| 🌐 | **Rechercher sur Internet** |
-| ✨ | Automatique : remettre l'image officielle |
+| Fichier… | Une image de l'ordinateur (pour l'icône, on peut aussi choisir un `.exe` : son icône est extraite) |
+| Coller | Une image copiée (clic droit → *Copier l'image* dans le navigateur, capture d'écran…) ou un lien d'image copié |
+| Automatique | Remettre l'image officielle |
+| Retirer | Ne plus afficher d'image |
+| Chercher sur Google Images | Ouvre `"Nom du jeu" cover` (ou `icon`) dans le navigateur ; on copie l'image voulue puis on clique sur *Coller* |
+| Lien d'une image | Coller ou taper une adresse `https://…`, puis ✓ |
 
-**Google Images** ne répond plus aux applications : en choisissant Google, la recherche s'ouvre dans ton navigateur. Clic droit sur une image → *Copier l'image* (ou *Copier l'adresse de l'image*) : PlayNow la voit dans le presse-papiers et l'affiche aussitôt ; on peut aussi coller une adresse dans le champ.
-
-**Recherche sur Internet** (comme la fenêtre « Google Images » de Playnite) :
-- la recherche par défaut est `"Nom du jeu" cover` (ou `"Nom du jeu" icon`). Les guillemets imposent le nom exact, ce qui donne des résultats cohérents ;
-- les images sont affichées **avec leurs vraies proportions** (jamais étirées), avec leur taille dessous ;
-- en bas : **Chercher**, le **moteur** (Bing par défaut ou Google ; le choix est retenu), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
-- si un moteur ne répond pas, PlayNow passe tout seul au suivant ;
-- les images officielles (Steam, launcher, exécutable du jeu) sont proposées en tête ;
-- un clic sélectionne une image, un double-clic l'applique.
+On peut aussi **glisser un fichier** sur une case. PlayNow ne fait aucune recherche d'images lui-même.
 
 Les images sont gardées entières (réduites seulement si elles sont très grandes) : une image paysage reste paysage. Dans la grille, la jaquette est recadrée pour remplir la carte, comme dans Playnite.
 
 **Automatiquement, sans clé ni compte :**
 - **icône** : l'icône officielle du jeu, c'est-à-dire le fichier fourni par le launcher (`.ico` de GOG et de Riot, icônes de Lutris et de MultiMC), l'icône **extraite de l'exécutable du jeu** (ça marche aussi sous Linux pour les jeux Windows), ou l'icône Steam ;
-- **jaquette** : la jaquette du launcher (Lutris), celle du client Steam sur ton disque, les images officielles de la boutique Steam (y compris pour les jeux Epic ou GOG qui existent sur Steam sous le même nom), puis la recherche `"Nom du jeu" cover`. Dans ce dernier cas, seule une image au bon format est appliquée automatiquement ;
+- **jaquette** : la jaquette du launcher (Lutris), celle du client Steam sur ton disque, puis les images officielles de la boutique Steam (y compris pour les jeux Epic ou GOG qui existent sur Steam sous le même nom) ;
 - une image choisie à la main n'est jamais remplacée automatiquement. Ce qui n'a pas été trouvé est noté dans le journal.
 
 ## Réglages
@@ -113,7 +106,7 @@ Les trois boutons en haut à droite (📚 Bibliothèque, ⚙ Paramètres, 🧩 I
 - *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, action du bouton fermer (×) : réduire dans la zone de notification ou quitter complètement.
 - *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
 - *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Gris en premier et par défaut, Bleu, Vert, Rose, Personnalisé). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Personnalisé* construit toute la palette à partir d'une seule couleur (pastilles prêtes à l'emploi + sélecteur libre), ajustée automatiquement pour que le texte reste lisible. On y règle aussi la taille et le format des jaquettes.
-- *Jaquettes* : recherche automatique, recherche web, re-télécharger.
+- *Jaquettes* : attribution automatique, chercher les images manquantes, re-télécharger.
 - *À propos* : version, dossier des données, journal.
 
 **🧩 Intégrations** (vue d'ensemble avec un interrupteur par launcher, puis un écran par launcher) :
@@ -185,8 +178,7 @@ src/
 ├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
 ├── covers.rs      jaquettes et icônes : sources officielles, automatique, cache
-├── websearch.rs   recherche d'images (Bing ; Google dans le navigateur)
-├── clipboard.rs   image copiée depuis le navigateur (Google Images)
+├── clipboard.rs   « Coller » : image ou lien d'image copié
 ├── exeicon.rs     icône officielle extraite de l'exécutable du jeu
 ├── textures.rs    chargement des jaquettes en mémoire graphique
 ├── theme.rs       modes clair / sombre / système, palettes, couleur personnalisée

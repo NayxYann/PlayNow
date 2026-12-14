@@ -7,7 +7,7 @@
 
 use crate::autostart;
 use crate::config::{self, CoverFormat, GameStartAction, Settings, ViewMode};
-use crate::covers::{self, Candidate, CoverJob, CoverResult, GameInfo, MediaKind};
+use crate::covers::{self, CoverJob, CoverResult, GameInfo, MediaKind};
 use crate::fonts;
 use crate::icons;
 use crate::model::{Game, Source, now_unix};
@@ -16,7 +16,6 @@ use crate::scan;
 use crate::textures::CoverTextures;
 use crate::theme::{self, ThemeColor, ThemeMode, p};
 use crate::tray::{RecentGame, Tray, TrayCommand};
-use crate::websearch::{Engine, WebQuery};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, Vec2, ViewportCommand, epaint::RectShape, text::LayoutJob, text::TextWrapping,
@@ -143,66 +142,47 @@ enum Action {
 #[derive(Clone, Copy)]
 enum MediaAction {
     File,
+    Paste,
     Link,
-    LinkOk,
     Remove,
-    Web,
     Auto,
 }
 
+/// Fenêtre « Jaquette et icône » d'un jeu.
 struct MediaEditor {
     game_id: String,
-    /// Champ « lien » ouvert pour ce type d'image.
-    link_for: Option<MediaKind>,
-    link_text: String,
+    /// Champ « lien d'image » de chaque case (icône, jaquette).
+    link: [String; 2],
+    /// Image en cours d'application (téléchargement, copie, extraction).
+    busy: [bool; 2],
+    /// Dernière erreur de chaque case.
+    error: [Option<String>; 2],
 }
 
-/// Fenêtre de recherche d'images (comme « Google Images » dans Playnite).
-struct ImageSearch {
-    game_id: String,
-    game_name: String,
-    kind: MediaKind,
-    engine: Engine,
-    text: String,
-    transparent: bool,
-    width: String,
-    height: String,
-    /// Dernière recherche envoyée (les résultats d'une ancienne recherche sont ignorés).
-    query: Option<WebQuery>,
-    official: Vec<Candidate>,
-    official_loading: bool,
-    results: Vec<Candidate>,
-    loading: bool,
-    message: Option<String>,
-    /// Moteurs déjà essayés pour la recherche d'ouverture.
-    tried: Vec<Engine>,
-    /// Bascule automatique vers un autre moteur : seulement pour la première recherche faite
-    /// à l'ouverture. Dès que l'utilisateur choisit un moteur ou relance, on s'y tient.
-    auto_fallback: bool,
-    selected: Option<String>,
-    /// Google (dans le navigateur) : images copiées par l'utilisateur.
-    copied: Vec<Candidate>,
-    /// Google : adresse collée à la main.
-    paste: String,
-}
-
-impl ImageSearch {
-    fn size(&self) -> Option<(u32, u32)> {
-        self.width
-            .trim()
-            .parse()
-            .ok()
-            .zip(self.height.trim().parse().ok())
-    }
-
-    fn web_query(&self, page: u32) -> WebQuery {
-        WebQuery {
-            text: self.text.trim().to_string(),
-            engine: self.engine,
-            page,
-            transparent: self.transparent,
-            size: self.size(),
+impl MediaEditor {
+    fn new(game_id: &str) -> Self {
+        Self {
+            game_id: game_id.to_string(),
+            link: Default::default(),
+            busy: [false; 2],
+            error: [None, None],
         }
+    }
+}
+
+/// Première lettre en majuscule (messages d'erreur).
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Case d'une image dans la fenêtre « Jaquette et icône ».
+fn slot(kind: MediaKind) -> usize {
+    match kind {
+        MediaKind::Icon => 0,
+        MediaKind::Cover => 1,
     }
 }
 
@@ -222,6 +202,8 @@ pub struct PlayNowApp {
     sessions: HashMap<String, Session>,
 
     cover_tx: Sender<CoverJob>,
+    /// Logo de la barre du haut : la vraie icône de l'application, à la couleur du thème.
+    logo: Option<(Color32, egui::TextureHandle)>,
     cover_rx: Receiver<CoverResult>,
     auto_tried: HashSet<String>,
     auto_pending: HashSet<String>,
@@ -239,13 +221,6 @@ pub struct PlayNowApp {
     quitting: bool,
 
     media: Option<MediaEditor>,
-    img_search: Option<ImageSearch>,
-    /// Presse-papiers surveillé pendant une recherche Google (dans le navigateur).
-    clip: Option<crate::clipboard::Watcher>,
-    /// Logo de la barre du haut : la vraie icône de l'application, à la couleur du thème.
-    logo: Option<(Color32, egui::TextureHandle)>,
-    clip_count: u32,
-    clip_next: f64,
     /// Fichiers choisis dans le sélecteur du système (thread séparé).
     file_tx: Sender<(String, MediaKind, std::path::PathBuf)>,
     file_rx: Receiver<(String, MediaKind, std::path::PathBuf)>,
@@ -303,11 +278,7 @@ impl PlayNowApp {
             hidden_for_game: false,
             quitting: false,
             media: None,
-            img_search: None,
-            clip: None,
             logo: None,
-            clip_count: 0,
-            clip_next: 0.0,
             file_tx,
             file_rx,
             pending_relaunch: HashSet::new(),
@@ -432,7 +403,6 @@ impl PlayNowApp {
             steam_appid: game.steam_appid,
             format: self.settings.cover_format,
             steam_lookup: !matches!(game.source, Source::Riot | Source::MultiMc),
-            web_search: self.settings.web_search,
             install_dir: game.install_dir.clone(),
             icon_source: game.icon_source.clone(),
             cover_source: game.cover_source.clone(),
@@ -698,14 +668,11 @@ impl PlayNowApp {
                     return;
                 }
                 self.set_media(&game_id, kind, Some(path), custom);
+                if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == game_id) {
+                    ed.busy[slot(kind)] = false;
+                    ed.error[slot(kind)] = None;
+                }
                 if custom {
-                    if self
-                        .img_search
-                        .as_ref()
-                        .is_some_and(|s| s.game_id == game_id && s.kind == kind)
-                    {
-                        self.img_search = None;
-                    }
                     let name = self.name_of(&game_id);
                     self.notify(
                         NoticeKind::Success,
@@ -713,88 +680,12 @@ impl PlayNowApp {
                     );
                 }
             }
-            CoverResult::Official {
-                game_id,
-                kind,
-                list,
-            } => {
-                if let Some(s) = self
-                    .img_search
-                    .as_mut()
-                    .filter(|s| s.game_id == game_id && s.kind == kind)
-                {
-                    s.official_loading = false;
-                    s.official = list;
-                }
-            }
-            CoverResult::Web {
-                game_id,
-                kind,
-                query,
-                result,
-            } => {
-                let Some(s) = self
-                    .img_search
-                    .as_mut()
-                    .filter(|s| s.game_id == game_id && s.kind == kind)
-                    .filter(|s| s.query.as_ref() == Some(&query))
-                else {
-                    return;
-                };
-                s.loading = false;
-                match result {
-                    Ok(list) => {
-                        let before = s.results.len();
-                        for c in list {
-                            if !s.results.iter().any(|x| x.url == c.url) {
-                                s.results.push(c);
-                            }
-                        }
-                        s.message = (s.results.len() == before && query.page > 0)
-                            .then(|| "Plus de résultats.".to_string());
-                    }
-                    Err(e) if s.auto_fallback && query.page == 0 && s.results.is_empty() => {
-                        // Le moteur n'a rien donné : on essaie automatiquement le suivant.
-                        s.tried.push(query.engine);
-                        match Engine::AUTOMATIC.into_iter().find(|e| !s.tried.contains(e)) {
-                            Some(next) => {
-                                s.message = Some(format!(
-                                    "{} n'a rien renvoyé ({e}). Résultats de {} à la place ; \
-                                     le moteur se change en bas à gauche.",
-                                    query.engine.label(),
-                                    next.label()
-                                ));
-                                s.engine = next;
-                                let q = s.web_query(0);
-                                s.query = Some(q.clone());
-                                s.loading = true;
-                                let _ = self.cover_tx.send(CoverJob::Web {
-                                    game_id,
-                                    kind,
-                                    query: q,
-                                });
-                            }
-                            None => {
-                                s.message = Some(format!(
-                                    "Aucun moteur n'a répondu. Dernière erreur : {e}"
-                                ));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        s.message = Some(if s.results.is_empty() {
-                            format!(
-                                "{e}. Essaie un autre moteur, ou « Ouvrir dans le navigateur » \
-                                 puis colle l'adresse de l'image avec le bouton lien."
-                            )
-                        } else {
-                            e
-                        })
-                    }
-                }
-            }
             CoverResult::NotFound { game_id, kind } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
+                if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == game_id) {
+                    ed.busy[slot(kind)] = false;
+                    ed.error[slot(kind)] = Some("Aucune image officielle trouvée.".into());
+                }
             }
             CoverResult::Error {
                 game_id,
@@ -802,67 +693,14 @@ impl PlayNowApp {
                 message,
             } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
-                if let Some(s) = self
-                    .img_search
-                    .as_mut()
-                    .filter(|s| s.game_id == game_id && s.kind == kind)
-                {
-                    s.message = Some(message);
+                if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == game_id) {
+                    ed.busy[slot(kind)] = false;
+                    ed.error[slot(kind)] = Some(message);
                 } else {
                     self.notify(NoticeKind::Error, format!("{} : {message}", kind.label()));
                 }
             }
         }
-    }
-
-    /// Ouvre la fenêtre de recherche d'images pour un jeu.
-    fn open_search(&mut self, id: &str, kind: MediaKind) {
-        let Some(game) = self.game(id).cloned() else {
-            return;
-        };
-        let mut s = ImageSearch {
-            game_id: id.to_string(),
-            game_name: game.name.clone(),
-            kind,
-            engine: self.settings.image_engine.unwrap_or_default(),
-            text: covers::default_query(&game.cover_query(), kind),
-            transparent: false,
-            width: String::new(),
-            height: String::new(),
-            query: None,
-            official: Vec::new(),
-            official_loading: true,
-            results: Vec::new(),
-            loading: true,
-            message: None,
-            tried: Vec::new(),
-            // Moteur choisi par l'utilisateur : on s'y tient, même s'il ne répond pas.
-            auto_fallback: self.settings.image_engine.is_none(),
-            selected: None,
-            copied: Vec::new(),
-            paste: String::new(),
-        };
-        let q = s.web_query(0);
-        s.query = Some(q.clone());
-        let browser = s.engine.in_browser();
-        if browser {
-            s.loading = false;
-            self.clip = None;
-        }
-        let info = self.game_info(&game);
-        let _ = self.cover_tx.send(CoverJob::Official {
-            game_id: id.to_string(),
-            kind,
-            info,
-        });
-        if !browser {
-            let _ = self.cover_tx.send(CoverJob::Web {
-                game_id: id.to_string(),
-                kind,
-                query: q,
-            });
-        }
-        self.img_search = Some(s);
     }
 
     /// Image automatique (sources officielles) pour un jeu.
@@ -966,11 +804,7 @@ impl PlayNowApp {
                 self.companion_input.clear();
             }
             Action::OpenMedia(id) => {
-                self.media = Some(MediaEditor {
-                    game_id: id,
-                    link_for: None,
-                    link_text: String::new(),
-                });
+                self.media = Some(MediaEditor::new(&id));
             }
             Action::OpenFolder(id) => {
                 if let Some(dir) = self.game(&id).and_then(|g| g.install_dir.clone()) {
@@ -1014,7 +848,7 @@ impl PlayNowApp {
         }
         if old.cover_format != new.cover_format {
             self.refetch_auto_covers();
-        } else if (!old.web_search && new.web_search) || (!old.auto_covers && new.auto_covers) {
+        } else if !old.auto_covers && new.auto_covers {
             self.auto_tried.clear();
             self.queue_auto_covers();
         }
@@ -1891,15 +1725,11 @@ impl PlayNowApp {
     // ------------------------------------------------------------ jaquette et icône
 
     /// Fenêtre « Jaquette et icône » : aperçu, taille, et les boutons de Playnite
-    /// (fichier, lien, retirer, recherche web) + automatique.
+    /// (fichier, image collée, lien, Google Images, retirer) + automatique.
     fn media_window(&mut self, ctx: &egui::Context) {
         // Fichiers choisis dans le sélecteur du système.
         while let Ok((id, kind, path)) = self.file_rx.try_recv() {
-            let _ = self.cover_tx.send(CoverJob::Apply {
-                game_id: id,
-                kind,
-                source: path.to_string_lossy().to_string(),
-            });
+            self.apply_media(&id, kind, path.to_string_lossy().into_owned());
         }
         let Some(mut ed) = self.media.take() else {
             return;
@@ -1909,95 +1739,241 @@ impl PlayNowApp {
         };
         let mut open = true;
         let mut todo: Vec<(MediaKind, MediaAction)> = Vec::new();
+        // Fichiers glissés sur la fenêtre : posés sur la case sous la souris.
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let mut drop_on: Option<MediaKind> = None;
 
         egui::Window::new(format!("Jaquette et icône — {}", game.name))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(620.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.columns(2, |cols| {
-                    for (ui, kind) in cols.iter_mut().zip([MediaKind::Icon, MediaKind::Cover]) {
-                        let path = match kind {
-                            MediaKind::Cover => game.cover.clone(),
-                            MediaKind::Icon => game.icon.clone(),
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for kind in [MediaKind::Icon, MediaKind::Cover] {
+                        let i = slot(kind);
+                        let (path, custom) = match kind {
+                            MediaKind::Cover => (game.cover.clone(), game.cover_custom),
+                            MediaKind::Icon => (game.icon.clone(), game.icon_custom),
                         };
-                        ui.label(fonts_label(kind.label()));
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let buttons = [
-                                (icons::PLUS, "Choisir un fichier (image, ou programme pour son icône)", MediaAction::File),
-                                (icons::LINK, "Depuis un lien", MediaAction::Link),
-                                (icons::TRASH, "Retirer", MediaAction::Remove),
-                                (icons::GLOBE, "Rechercher sur Internet", MediaAction::Web),
-                                (icons::WAND, "Automatique (source officielle)", MediaAction::Auto),
-                            ];
-                            for (icon, tip, action) in buttons {
-                                if kind == MediaKind::Cover && icon == icons::PLUS {
-                                    // Pas d'exécutable pour une jaquette : le texte d'aide change.
-                                    if icon_button(ui, icon, false, "Choisir un fichier image").clicked() {
-                                        todo.push((kind, action));
-                                    }
-                                    continue;
-                                }
-                                if icon_button(ui, icon, false, tip).clicked() {
-                                    todo.push((kind, action));
-                                }
-                            }
-                        });
                         let texture = path
                             .as_ref()
                             .and_then(|p| self.textures.borrow_mut().get(p).cloned());
-                        let size_text = texture
-                            .as_ref()
-                            .map(|t| format!("{}×{} px", t.resolution()[0], t.resolution()[1]))
-                            .unwrap_or_else(|| "Aucune".into());
-                        ui.label(RichText::new(size_text).size(12.0).color(p().muted));
-                        if ed.link_for == Some(kind) {
-                            ui.horizontal(|ui| {
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut ed.link_text)
-                                        .hint_text("https://… ou chemin du fichier")
-                                        .desired_width(200.0),
-                                );
-                                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                if ui.button("OK").clicked() || enter {
-                                    todo.push((kind, MediaAction::LinkOk));
+                        egui::Frame::new()
+                            .fill(p().section)
+                            .stroke(Stroke::new(1.0, p().button))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::same(14))
+                            .show(ui, |ui| ui.vertical(|ui| {
+                                const W: f32 = 260.0;
+                                ui.set_width(W);
+                                // En-tête : type d'image et origine.
+                                ui.horizontal(|ui| {
+                                    ui.label(fonts_label(kind.label()));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let origin = match (&texture, custom) {
+                                                (None, _) => "Aucune",
+                                                (Some(_), true) => "Choisie",
+                                                (Some(_), false) => "Automatique",
+                                            };
+                                            ui.label(
+                                                RichText::new(origin).size(12.0).color(p().muted),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(6.0);
+
+                                // Aperçu (même hauteur pour les deux cases).
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(W, 300.0), Sense::hover());
+                                let over = hovering_files
+                                    && pointer.is_some_and(|p| rect.contains(p));
+                                if pointer.is_some_and(|p| rect.contains(p)) && !dropped.is_empty()
+                                {
+                                    drop_on = Some(kind);
                                 }
-                            });
-                        }
-                        ui.add_space(6.0);
-                        let area = match kind {
-                            MediaKind::Icon => vec2(128.0, 128.0),
-                            MediaKind::Cover => vec2(200.0, 300.0),
-                        };
-                        let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
-                        match &texture {
-                            Some(t) => paint_texture_fit(ui, rect, t, 6),
-                            None => {
-                                ui.painter().rect_filled(rect, CornerRadius::same(6), p().card);
-                                paint_icon(
-                                    ui.painter(),
-                                    rect.center(),
-                                    icons::IMAGE,
-                                    28.0,
-                                    p().muted,
-                                );
-                            }
-                        }
+                                let radius = CornerRadius::same(10);
+                                ui.painter().rect_filled(rect, radius, p().card);
+                                let inner = match kind {
+                                    MediaKind::Icon => {
+                                        Rect::from_center_size(rect.center(), vec2(160.0, 160.0))
+                                    }
+                                    MediaKind::Cover => rect.shrink(10.0),
+                                };
+                                if ed.busy[i] {
+                                    egui::Spinner::new().size(24.0).paint_at(
+                                        ui,
+                                        Rect::from_center_size(rect.center(), vec2(24.0, 24.0)),
+                                    );
+                                } else if let Some(t) = &texture {
+                                    paint_texture_fit(ui, inner, t, 8);
+                                } else {
+                                    paint_icon(
+                                        ui.painter(),
+                                        rect.center() - vec2(0.0, 12.0),
+                                        icons::IMAGE,
+                                        30.0,
+                                        p().muted,
+                                    );
+                                    ui.painter().text(
+                                        rect.center() + vec2(0.0, 18.0),
+                                        Align2::CENTER_CENTER,
+                                        "Glisse une image ici",
+                                        FontId::proportional(12.5),
+                                        p().muted,
+                                    );
+                                }
+                                if over {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        radius,
+                                        Stroke::new(2.0, p().accent),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                // Taille de l'image.
+                                let size = texture
+                                    .as_ref()
+                                    .map(|t| {
+                                        format!("{} × {} px", t.resolution()[0], t.resolution()[1])
+                                    })
+                                    .unwrap_or_default();
+                                ui.add_space(4.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(RichText::new(size).size(12.0).color(p().muted));
+                                });
+                                ui.add_space(6.0);
+
+                                // Actions.
+                                let half = (W - ui.spacing().item_spacing.x) / 2.0;
+                                let btn = |ui: &mut egui::Ui, icon: &str, text: &str, tip: &str| {
+                                    ui.add_sized(
+                                        [half, 30.0],
+                                        egui::Button::new(format!("{icon}  {text}")),
+                                    )
+                                    .on_hover_text(tip)
+                                };
+                                ui.horizontal(|ui| {
+                                    let tip = match kind {
+                                        MediaKind::Icon => {
+                                            "Une image, ou un programme (.exe) pour reprendre son icône"
+                                        }
+                                        MediaKind::Cover => "Une image de ton ordinateur",
+                                    };
+                                    if btn(ui, icons::FOLDER, "Fichier…", tip).clicked() {
+                                        todo.push((kind, MediaAction::File));
+                                    }
+                                    if btn(
+                                        ui,
+                                        icons::CLIPBOARD,
+                                        "Coller",
+                                        "Une image copiée (clic droit → « Copier l'image »), \
+                                         ou un lien d'image copié",
+                                    )
+                                    .clicked()
+                                    {
+                                        todo.push((kind, MediaAction::Paste));
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if btn(
+                                        ui,
+                                        icons::WAND,
+                                        "Automatique",
+                                        "Reprendre l'image officielle (launcher, jeu, Steam)",
+                                    )
+                                    .clicked()
+                                    {
+                                        todo.push((kind, MediaAction::Auto));
+                                    }
+                                    let can_remove = texture.is_some();
+                                    if ui
+                                        .add_enabled_ui(can_remove, |ui| {
+                                            btn(ui, icons::TRASH, "Retirer", "Ne plus afficher d'image")
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        todo.push((kind, MediaAction::Remove));
+                                    }
+                                });
+                                if ui
+                                    .add_sized(
+                                        [W, 30.0],
+                                        egui::Button::new(format!(
+                                            "{}  Chercher sur Google Images",
+                                            icons::GLOBE
+                                        )),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Ouvre « \"{}\" {} » dans ton navigateur. Clic droit sur \
+                                         l'image voulue → « Copier l'image », puis « Coller ».",
+                                        game.cover_query(),
+                                        kind.search_word()
+                                    ))
+                                    .clicked()
+                                {
+                                    let _ = open::that_detached(covers::google_images_url(
+                                        &game.cover_query(),
+                                        kind,
+                                    ));
+                                }
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let field_w = W - 38.0 - ui.spacing().item_spacing.x;
+                                    let r = ui.add_sized(
+                                        [field_w, 28.0],
+                                        egui::TextEdit::singleline(&mut ed.link[i])
+                                            .hint_text(format!("{}  Lien d'une image", icons::LINK)),
+                                    );
+                                    let enter = r.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let ok = ui
+                                        .add_enabled_ui(!ed.link[i].trim().is_empty(), |ui| {
+                                            ui.add_sized([38.0, 28.0], egui::Button::new(icons::CHECK))
+                                        })
+                                        .inner
+                                        .on_hover_text("Utiliser ce lien");
+                                    if (ok.clicked() || enter) && !ed.link[i].trim().is_empty() {
+                                        todo.push((kind, MediaAction::Link));
+                                    }
+                                });
+                                if let Some(err) = &ed.error[i] {
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(err).size(12.0).color(p().orange));
+                                }
+                            }));
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 hint(
                     ui,
-                    "« Automatique » reprend l'image officielle : icône du jeu (son exécutable ou le \
-                     fichier du launcher), jaquette du launcher ou de Steam.",
+                    "Google Images : clic droit sur l'image voulue → « Copier l'image », puis \
+                     « Coller » ici. On peut aussi glisser un fichier sur une case.",
                 );
             });
 
+        if let (Some(kind), Some(path)) = (drop_on, dropped.first()) {
+            ed.busy[slot(kind)] = true;
+            ed.error[slot(kind)] = None;
+            self.apply_media(&game.id, kind, path.to_string_lossy().into_owned());
+        }
         for (kind, action) in todo {
             let id = game.id.clone();
+            let i = slot(kind);
+            ed.error[i] = None;
             match action {
                 MediaAction::File => {
                     let tx = self.file_tx.clone();
@@ -2017,24 +1993,40 @@ impl PlayNowApp {
                         }
                     });
                 }
-                MediaAction::Link => {
-                    ed.link_for = (ed.link_for != Some(kind)).then_some(kind);
-                    ed.link_text.clear();
-                }
-                MediaAction::LinkOk => {
-                    let source = ed.link_text.trim().trim_matches('"').to_string();
-                    if !source.is_empty() {
-                        let _ = self.cover_tx.send(CoverJob::Apply {
-                            game_id: id,
-                            kind,
-                            source,
-                        });
+                MediaAction::Paste => {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis());
+                    let tmp = config::covers_dir().join(format!("colle-{stamp}.png"));
+                    match crate::clipboard::read(&tmp) {
+                        Ok(crate::clipboard::Pasted::Image(path)) => {
+                            ed.busy[i] = true;
+                            self.apply_media(&id, kind, path);
+                        }
+                        Ok(crate::clipboard::Pasted::Source(source)) => {
+                            ed.busy[i] = true;
+                            self.apply_media(&id, kind, source);
+                        }
+                        Err(e) => ed.error[i] = Some(capitalize(&e)),
                     }
-                    ed.link_for = None;
+                }
+                MediaAction::Link => {
+                    let text = std::mem::take(&mut ed.link[i]);
+                    match crate::clipboard::source(&text) {
+                        Some(source) => {
+                            ed.busy[i] = true;
+                            self.apply_media(&id, kind, source);
+                        }
+                        None => {
+                            ed.link[i] = text;
+                            ed.error[i] = Some(
+                                "Ce n'est pas un lien d'image (https://…) ni un fichier.".into(),
+                            );
+                        }
+                    }
                 }
                 // Marquée « choisie » pour que l'automatique ne la remette pas.
                 MediaAction::Remove => self.set_media(&id, kind, None, true),
-                MediaAction::Web => self.open_search(&id, kind),
                 MediaAction::Auto => {
                     if let Some(g) = self.game_mut(&id) {
                         match kind {
@@ -2042,6 +2034,7 @@ impl PlayNowApp {
                             MediaKind::Icon => g.icon_custom = false,
                         }
                     }
+                    ed.busy[i] = true;
                     self.auto_media(&id, kind);
                 }
             }
@@ -2051,276 +2044,17 @@ impl PlayNowApp {
         }
     }
 
-    /// Google dans le navigateur : regarde (deux fois par seconde) si une image a été copiée.
-    fn poll_clipboard(&mut self, ctx: &egui::Context, s: &mut ImageSearch) {
-        let now = ctx.input(|i| i.time);
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        if now < self.clip_next {
-            return;
+    /// Applique une image choisie (fichier, lien, image collée) ; le travail se fait en
+    /// arrière-plan.
+    fn apply_media(&mut self, id: &str, kind: MediaKind, source: String) {
+        if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == id) {
+            ed.busy[slot(kind)] = true;
         }
-        self.clip_next = now + 0.5;
-        let watcher = self.clip.get_or_insert_with(crate::clipboard::Watcher::new);
-        if !watcher.available() {
-            s.message = Some(
-                "Presse-papiers inaccessible : colle l'adresse de l'image dans le champ.".into(),
-            );
-            return;
-        }
-        self.clip_count += 1;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let file = config::covers_dir().join(format!("copie-{stamp}-{}.png", self.clip_count));
-        match watcher.poll(&file) {
-            Some(crate::clipboard::Copied::Url(url)) => add_copied_url(s, url),
-            Some(crate::clipboard::Copied::File(path)) => {
-                let path_str = path.to_string_lossy().into_owned();
-                push_copied(s, path_str, covers::file_uri(&path));
-                if let Some(c) = s.copied.first_mut() {
-                    c.size = image::image_dimensions(&path).ok();
-                }
-            }
-            None => {}
-        }
-    }
-
-    /// Recherche d'images, comme « Google Images » dans Playnite : grille aux vraies
-    /// proportions, taille sous chaque image, moteur, recherche, résolution, transparent.
-    fn search_window(&mut self, ctx: &egui::Context) {
-        let Some(mut s) = self.img_search.take() else {
-            return;
-        };
-        let mut open = true;
-        let mut apply: Option<String> = None;
-        let mut search = false;
-        let mut engine_chosen = false;
-        let mut open_browser = false;
-        let mut more = false;
-        let mut cancel = false;
-        let kind = s.kind;
-        let cell = match kind {
-            MediaKind::Cover => vec2(196.0, 244.0),
-            MediaKind::Icon => vec2(124.0, 154.0),
-        };
-
-        egui::Window::new(format!(
-            "Recherche d'images — {} ({})",
-            s.game_name,
-            kind.label().to_lowercase()
-        ))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_size([900.0, 660.0])
-        .min_size([620.0, 420.0])
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            let list_h = (ui.available_height() - 96.0).max(200.0);
-            egui::ScrollArea::vertical()
-                .max_height(list_h)
-                .min_scrolled_height(list_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                    if s.official_loading || !s.official.is_empty() {
-                        ui.label(fonts_label("Images officielles"));
-                        if s.official_loading {
-                            ui.add(egui::Spinner::new().size(16.0));
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            for c in &s.official {
-                                // Une image officielle introuvable (ancienne adresse Steam…) est masquée.
-                                let failed = ui
-                                    .ctx()
-                                    .try_load_texture(
-                                        &c.thumb,
-                                        egui::TextureOptions::LINEAR,
-                                        egui::load::SizeHint::default(),
-                                    )
-                                    .is_err();
-                                if failed {
-                                    continue;
-                                }
-                                let r =
-                                    image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
-                                if r.double_clicked() {
-                                    apply = Some(c.url.clone());
-                                } else if r.clicked() {
-                                    s.selected = Some(c.url.clone());
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                    }
-                    if s.engine.in_browser() {
-                        google_panel(ui, &mut s, cell, &mut apply, &mut open_browser);
-                    } else {
-                        ui.label(fonts_label(&format!("Internet — {}", s.engine.label())));
-                        if let Some(m) = &s.message {
-                            ui.label(RichText::new(m).size(12.5).color(p().orange));
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            for c in &s.results {
-                                let r =
-                                    image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
-                                if r.double_clicked() {
-                                    apply = Some(c.url.clone());
-                                } else if r.clicked() {
-                                    s.selected = Some(c.url.clone());
-                                }
-                            }
-                        });
-                        if s.loading {
-                            ui.add(egui::Spinner::new().size(22.0));
-                        } else if !s.results.is_empty() {
-                            ui.vertical_centered(|ui| {
-                                if ui.button("Charger plus").clicked() {
-                                    more = true;
-                                }
-                            });
-                        }
-                    }
-                });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(format!("{}  Chercher", icons::SEARCH)).clicked() {
-                    search = true;
-                }
-                egui::ComboBox::from_id_salt("moteur")
-                    .selected_text(s.engine.label())
-                    .width(110.0)
-                    .show_ui(ui, |ui| {
-                        for e in Engine::ALL {
-                            if ui.selectable_value(&mut s.engine, e, e.label()).clicked() {
-                                search = true;
-                                engine_chosen = true;
-                            }
-                        }
-                    });
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut s.text)
-                        .desired_width(300.0)
-                        .margin(vec2(8.0, 5.0)),
-                );
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    search = true;
-                }
-                if ui
-                    .button(format!("{}  Ouvrir dans le navigateur", icons::GLOBE))
-                    .on_hover_text(
-                        "Ouvre la même recherche dans ton navigateur. Clic droit sur une image → \
-                         « Copier l'adresse de l'image », puis bouton lien dans Jaquette et icône.",
-                    )
-                    .clicked()
-                {
-                    let _ = open::that(s.engine.browser_url(s.text.trim()));
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Résolution :");
-                ui.add(egui::TextEdit::singleline(&mut s.width).desired_width(46.0));
-                ui.label("×");
-                ui.add(egui::TextEdit::singleline(&mut s.height).desired_width(46.0));
-                let presets: &[(&str, &str, &str)] = match kind {
-                    MediaKind::Cover => &[
-                        ("600 × 900 (Steam)", "600", "900"),
-                        ("460 × 215 (bannière)", "460", "215"),
-                        ("1024 × 1024 (carré)", "1024", "1024"),
-                        ("Toutes", "", ""),
-                    ],
-                    MediaKind::Icon => &[
-                        ("256 × 256", "256", "256"),
-                        ("128 × 128", "128", "128"),
-                        ("64 × 64", "64", "64"),
-                        ("Toutes", "", ""),
-                    ],
-                };
-                ui.menu_button("Préréglages", |ui| {
-                    for (label, w, h) in presets {
-                        if ui.button(*label).clicked() {
-                            s.width = w.to_string();
-                            s.height = h.to_string();
-                            search = true;
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.checkbox(&mut s.transparent, "Transparent").changed() {
-                    search = true;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Annuler").clicked() {
-                        cancel = true;
-                    }
-                    let can = s.selected.is_some();
-                    if ui
-                        .add_enabled(
-                            can,
-                            egui::Button::new(format!("{}  Sélectionner", icons::CHECK)),
-                        )
-                        .clicked()
-                    {
-                        apply = s.selected.clone();
-                    }
-                });
-            });
+        let _ = self.cover_tx.send(CoverJob::Apply {
+            game_id: id.to_string(),
+            kind,
+            source,
         });
-
-        if s.engine.in_browser() {
-            if search || engine_chosen {
-                // Google : pas de recherche par PlayNow, on surveille le presse-papiers.
-                s.message = None;
-                s.loading = false;
-                if engine_chosen || self.clip.is_none() {
-                    self.clip = Some(crate::clipboard::Watcher::new());
-                }
-            }
-            if search {
-                open_browser = true;
-            }
-            more = false;
-        }
-        if open_browser {
-            let _ = open::that(s.engine.browser_url(s.text.trim()));
-        }
-        if engine_chosen && self.settings.image_engine != Some(s.engine) {
-            self.settings.image_engine = Some(s.engine);
-            config::save_settings(&self.settings);
-        }
-        if s.engine.in_browser() {
-            self.poll_clipboard(ctx, &mut s);
-        } else if search || more {
-            // L'utilisateur a relancé lui-même : plus de changement de moteur automatique.
-            s.auto_fallback = false;
-            let page = if more {
-                s.query.as_ref().map_or(0, |q| q.page + 1)
-            } else {
-                s.results.clear();
-                s.tried.clear();
-                s.selected = None;
-                0
-            };
-            let q = s.web_query(page);
-            s.query = Some(q.clone());
-            s.loading = true;
-            s.message = None;
-            let _ = self.cover_tx.send(CoverJob::Web {
-                game_id: s.game_id.clone(),
-                kind,
-                query: q,
-            });
-        }
-        if let Some(source) = apply {
-            s.message = Some("Téléchargement de l'image…".into());
-            let _ = self.cover_tx.send(CoverJob::Apply {
-                game_id: s.game_id.clone(),
-                kind,
-                source,
-            });
-        }
-        if open && !cancel {
-            self.img_search = Some(s);
-        }
     }
 
     // ------------------------------------------------------------ paramètres
@@ -2528,21 +2262,17 @@ impl PlayNowApp {
             SettingsPage::Covers => {
                 let mut missing = false;
                 let mut refetch = false;
-                group(ui, "Recherche automatique", |ui| {
+                group(ui, "Attribution automatique", |ui| {
                     ui.checkbox(
                         &mut s.auto_covers,
-                        "Chercher une jaquette pour chaque nouveau jeu",
-                    );
-                    ui.checkbox(
-                        &mut s.web_search,
-                        "Autoriser la recherche d'images sur Internet",
+                        "Donner une jaquette et une icône officielles à chaque nouveau jeu",
                     );
                     hint(
                         ui,
-                        "Comme Playnite, sans clé ni compte. Ordre : jaquette du client Steam (sur ton disque), \
-                         image officielle de la boutique Steam (aussi pour les jeux Epic, GOG… présents sur Steam), \
-                         puis recherche d'images « nom du jeu cover » (Bing). \
-                         Les images qui ont déjà la bonne forme passent en premier ; sinon l'image est recadrée.",
+                        "Sans clé ni compte, uniquement des images officielles. Jaquette : image fournie \
+                         par le launcher, cache du client Steam (sur ton disque), puis images officielles \
+                         de Steam (aussi pour les jeux Epic, GOG… présents sur Steam). Icône : fichier du \
+                         launcher, icône de l'exécutable du jeu, puis icône Steam.",
                     );
                 });
                 group(ui, "Actions", |ui| {
@@ -2559,7 +2289,8 @@ impl PlayNowApp {
                     });
                     hint(
                         ui,
-                        "Les jaquettes que tu as choisies toi-même ne sont jamais remplacées.",
+                        "Les images que tu as choisies toi-même ne sont jamais remplacées. Pour changer \
+                         l'image d'un jeu : clic droit → Jaquette et icône… (fichier, image collée ou lien).",
                     );
                 });
                 if missing {
@@ -3177,7 +2908,6 @@ impl eframe::App for PlayNowApp {
             self.apply(a);
         }
         self.media_window(&ctx);
-        self.search_window(&ctx);
         self.companions_window(&ctx);
         self.on_settings_changed();
     }
@@ -3367,190 +3097,6 @@ fn paint_texture_fit(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius:
 }
 
 /// Case de la fenêtre de recherche : image aux vraies proportions, taille et source dessous.
-/// Partie « Google Images » de la fenêtre de recherche : la recherche se fait dans le
-/// navigateur, les images copiées apparaissent ici.
-fn google_panel(
-    ui: &mut egui::Ui,
-    s: &mut ImageSearch,
-    cell: Vec2,
-    apply: &mut Option<String>,
-    open_browser: &mut bool,
-) {
-    ui.label(fonts_label("Google Images — dans ton navigateur"));
-    ui.label(
-        RichText::new(
-            "Google n'accepte les recherches que depuis un navigateur. Ouvre la recherche, \
-             clique sur l'image voulue puis clic droit → « Copier l'image » (ou « Copier \
-             l'adresse de l'image ») : elle apparaît ici aussitôt.",
-        )
-        .size(12.5)
-        .color(p().muted),
-    );
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                egui::Button::new(
-                    RichText::new(format!("{}  Ouvrir Google Images", icons::GLOBE))
-                        .color(p().on_accent),
-                )
-                .fill(p().accent)
-                .min_size(vec2(0.0, 30.0)),
-            )
-            .clicked()
-        {
-            *open_browser = true;
-        }
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut s.paste)
-                .hint_text("ou colle l'adresse d'une image (Ctrl+V)")
-                .desired_width(320.0)
-                .margin(vec2(8.0, 7.0)),
-        );
-        if r.changed()
-            && let Some(url) = crate::clipboard::image_url(&s.paste)
-        {
-            add_copied_url(s, url);
-            s.paste.clear();
-        }
-    });
-    if s.copied.is_empty() {
-        ui.add_space(10.0);
-        ui.label(RichText::new("En attente d'une image copiée…").color(p().muted));
-        return;
-    }
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        for c in &s.copied {
-            let r = image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
-            if r.double_clicked() {
-                *apply = Some(c.url.clone());
-            } else if r.clicked() {
-                s.selected = Some(c.url.clone());
-            }
-        }
-    });
-}
-
-/// Adresse copiée : une image intégrée (`data:`) est d'abord enregistrée dans un fichier.
-fn add_copied_url(s: &mut ImageSearch, url: String) {
-    if url.starts_with("data:") {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let path = config::covers_dir().join(format!("copie-{stamp}.png"));
-        if crate::clipboard::save_data_url(&url, &path).is_some() {
-            push_copied(
-                s,
-                path.to_string_lossy().into_owned(),
-                covers::file_uri(&path),
-            );
-        } else {
-            s.message = Some("Image copiée illisible.".into());
-        }
-    } else {
-        push_copied(s, url.clone(), url);
-    }
-}
-
-/// Ajoute une image copiée en tête de liste et la sélectionne.
-fn push_copied(s: &mut ImageSearch, url: String, thumb: String) {
-    s.copied.retain(|c| c.url != url);
-    s.copied.insert(
-        0,
-        Candidate {
-            url: url.clone(),
-            thumb,
-            origin: "Google".into(),
-            size: None,
-        },
-    );
-    s.selected = Some(url);
-}
-
-fn image_cell(ui: &mut egui::Ui, c: &Candidate, cell: Vec2, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    let painter = ui.painter();
-    let radius = CornerRadius::same(p().radius.min(8));
-    if selected {
-        painter.rect_filled(rect, radius, p().accent.gamma_multiply(0.25));
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(2.0, p().accent),
-            StrokeKind::Inside,
-        );
-    } else {
-        painter.rect_filled(
-            rect,
-            radius,
-            if resp.hovered() {
-                p().button_hover
-            } else {
-                p().card.gamma_multiply(0.7)
-            },
-        );
-    }
-    let area = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 38.0));
-    let poll = ui.ctx().try_load_texture(
-        &c.thumb,
-        egui::TextureOptions::LINEAR,
-        egui::load::SizeHint::default(),
-    );
-    match poll {
-        Ok(egui::load::TexturePoll::Ready { texture }) => {
-            let img = texture.size;
-            if img.x > 0.0 && img.y > 0.0 {
-                let scale = (area.width() / img.x).min(area.height() / img.y);
-                let fit = Rect::from_center_size(area.center(), img * scale);
-                painter.add(
-                    RectShape::filled(fit, CornerRadius::same(3), Color32::WHITE).with_texture(
-                        texture.id,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    ),
-                );
-            }
-        }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            egui::Spinner::new()
-                .size(18.0)
-                .paint_at(ui, Rect::from_center_size(area.center(), vec2(18.0, 18.0)));
-        }
-        Err(_) => {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                "Aperçu indisponible",
-                FontId::proportional(11.5),
-                p().muted,
-            );
-        }
-    }
-    let label = match c.size {
-        Some((w, h)) => format!("{w}×{h} px"),
-        None => String::new(),
-    };
-    painter.text(
-        Pos2::new(rect.center().x, rect.bottom() - 25.0),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(12.5),
-        p().text,
-    );
-    painter.text(
-        Pos2::new(rect.center().x, rect.bottom() - 11.0),
-        Align2::CENTER_CENTER,
-        &c.origin,
-        FontId::proportional(10.5),
-        p().muted,
-    );
-    resp.on_hover_text(format!("{} — double-clic pour choisir", c.origin))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Peint une texture en mode « remplir » (recadrée au centre, coins arrondis).
 fn paint_texture(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius: u8) {
     let img = texture.resolution_vec2();

@@ -1,17 +1,17 @@
-//! Jaquettes et icônes : sources officielles, recherche web, téléchargement et cache local.
+//! Jaquettes et icônes : attribution automatique et images choisies par l'utilisateur.
 //!
-//! **Jaquette** : sources officielles d'abord (jaquette locale du launcher, cache du client
-//! Steam, images officielles Steam, boutique Steam au nom identique), puis en automatique
-//! une recherche web `"Nom du jeu" cover` dont on garde la première image au bon format.
+//! **Automatique** (sources officielles uniquement) :
+//! - jaquette : fichier du launcher, cache du client Steam, images officielles Steam,
+//!   boutique Steam au nom identique ;
+//! - icône : fichier .ico/.png du launcher, icône contenue dans l'exécutable du jeu, icône
+//!   Steam.
 //!
-//! **Icône** : l'icône officielle du jeu (fichier .ico/.png du launcher, icône contenue dans
-//! l'exécutable du jeu, icône Steam). La recherche web d'icônes se fait à la main.
+//! **À la main** : un fichier local, une image collée ou un lien d'image.
 //!
 //! Les images sont gardées entières (jamais déformées), seulement réduites si elles sont
-//! très grandes. Tout le réseau tourne dans un thread dédié.
+//! très grandes. Le travail tourne dans un thread dédié.
 
 use crate::config::{self, CoverFormat};
-use crate::websearch::{self, Engine, WebImage, WebQuery};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -36,7 +36,7 @@ impl MediaKind {
         }
     }
 
-    /// Mot ajouté à la recherche web, comme dans Playnite.
+    /// Mot ajouté à la recherche Google Images (`"Nom du jeu" cover`).
     pub fn search_word(self) -> &'static str {
         match self {
             MediaKind::Cover => "cover",
@@ -53,18 +53,21 @@ impl MediaKind {
     }
 }
 
-/// Recherche web par défaut : `"Nom du jeu" cover`.
-pub fn default_query(name: &str, kind: MediaKind) -> String {
-    format!("\"{}\" {}", name.trim(), kind.search_word())
+/// Google Images dans le navigateur, avec la recherche `"Nom du jeu" cover` (ou `icon`).
+pub fn google_images_url(name: &str, kind: MediaKind) -> String {
+    let query = format!("\"{}\" {}", name.trim(), kind.search_word());
+    format!(
+        "https://www.google.com/search?tbm=isch&q={}",
+        encode(&query)
+    )
 }
 
-/// Une image proposée (source officielle ou résultat web).
+/// Une image officielle trouvée pour un jeu.
 #[derive(Debug, Clone)]
 pub struct Candidate {
     /// Image en taille réelle : adresse web ou chemin local.
     pub url: String,
-    /// Miniature (adresse utilisable par egui).
-    pub thumb: String,
+    /// D'où vient l'image (pour le journal).
     pub origin: String,
     /// Taille réelle de l'image, si connue.
     pub size: Option<(u32, u32)>,
@@ -74,18 +77,8 @@ impl Candidate {
     fn local(path: &Path, origin: &str, size: Option<(u32, u32)>) -> Self {
         Self {
             url: path.to_string_lossy().to_string(),
-            thumb: file_uri(path),
             origin: origin.to_string(),
             size,
-        }
-    }
-
-    fn web(img: WebImage, engine: Engine) -> Self {
-        Self {
-            url: img.url,
-            thumb: img.thumb,
-            origin: engine.label().to_string(),
-            size: img.size,
         }
     }
 }
@@ -98,7 +91,6 @@ pub struct GameInfo {
     pub format: CoverFormat,
     /// Chercher le jeu dans la boutique Steam par son nom (inutile pour Riot, Minecraft…).
     pub steam_lookup: bool,
-    pub web_search: bool,
     pub install_dir: Option<PathBuf>,
     /// Icône fournie par le launcher (.ico, .png) ou exécutable du jeu.
     pub icon_source: Option<PathBuf>,
@@ -107,26 +99,13 @@ pub struct GameInfo {
 }
 
 pub enum CoverJob {
-    /// Cherche et applique automatiquement la meilleure image officielle (ou web pour une
-    /// jaquette, si la recherche web est autorisée).
+    /// Cherche et applique automatiquement la meilleure image officielle.
     Auto {
         game_id: String,
         kind: MediaKind,
         info: GameInfo,
     },
-    /// Images officielles, pour la fenêtre de recherche.
-    Official {
-        game_id: String,
-        kind: MediaKind,
-        info: GameInfo,
-    },
-    /// Une page de résultats web.
-    Web {
-        game_id: String,
-        kind: MediaKind,
-        query: WebQuery,
-    },
-    /// Télécharge (ou copie) une image choisie et l'applique.
+    /// Applique une image choisie : fichier local, lien web ou image intégrée (`data:`).
     Apply {
         game_id: String,
         kind: MediaKind,
@@ -140,17 +119,6 @@ pub enum CoverResult {
         kind: MediaKind,
         path: PathBuf,
         custom: bool,
-    },
-    Official {
-        game_id: String,
-        kind: MediaKind,
-        list: Vec<Candidate>,
-    },
-    Web {
-        game_id: String,
-        kind: MediaKind,
-        query: WebQuery,
-        result: Result<Vec<Candidate>, String>,
     },
     NotFound {
         game_id: String,
@@ -196,41 +164,6 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
                 },
                 None => CoverResult::NotFound { game_id, kind },
             },
-            CoverJob::Official {
-                game_id,
-                kind,
-                info,
-            } => {
-                let list = match kind {
-                    MediaKind::Cover => official_covers(&agent, &info, false),
-                    MediaKind::Icon => official_icons(&agent, &info, &game_id),
-                };
-                CoverResult::Official {
-                    game_id,
-                    kind,
-                    list,
-                }
-            }
-            CoverJob::Web {
-                game_id,
-                kind,
-                query,
-            } => {
-                let result = websearch::search(&agent, &query).map(|l| {
-                    l.into_iter()
-                        .map(|i| Candidate::web(i, query.engine))
-                        .collect()
-                });
-                if let Err(e) = &result {
-                    config::log(format!("recherche « {} » : {e}", query.text));
-                }
-                CoverResult::Web {
-                    game_id,
-                    kind,
-                    query,
-                    result,
-                }
-            }
             CoverJob::Apply {
                 game_id,
                 kind,
@@ -254,51 +187,21 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
     }
 }
 
-/// Recherche automatique : sources officielles, puis (jaquette seulement) le web.
+/// Attribution automatique : la meilleure image officielle disponible.
 fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) -> Option<PathBuf> {
     match kind {
         MediaKind::Icon => {
             let list = official_icons(agent, info, game_id);
             list.iter()
-                .find_map(|c| fetch(agent, &c.url, game_id, kind, None).ok())
+                .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
         }
         MediaKind::Cover => {
-            let official = official_covers(agent, info, true);
+            let official = official_covers(agent, info);
             if let Some(p) = official
                 .iter()
-                .find_map(|c| fetch(agent, &c.url, game_id, kind, None).ok())
+                .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
             {
                 return Some(p);
-            }
-            if !info.web_search {
-                return None;
-            }
-            // Comme Playnite : `"Nom du jeu" cover`, première image au bon format.
-            for engine in Engine::AUTOMATIC {
-                let q = WebQuery {
-                    text: default_query(&info.name, kind),
-                    engine,
-                    page: 0,
-                    transparent: false,
-                    size: None,
-                };
-                let Ok(list) = websearch::search(agent, &q) else {
-                    continue;
-                };
-                // Images de taille connue et au bon format d'abord, puis les autres
-                // (vérifiées après téléchargement).
-                let mut ordered: Vec<&WebImage> = list
-                    .iter()
-                    .filter(|i| i.size.is_some_and(|(w, h)| info.format.accepts(w, h)))
-                    .collect();
-                ordered.extend(list.iter().filter(|i| i.size.is_none()));
-                if let Some(p) = ordered
-                    .iter()
-                    .take(8)
-                    .find_map(|i| fetch(agent, &i.url, game_id, kind, Some(info.format)).ok())
-                {
-                    return Some(p);
-                }
             }
             config::log(format!(
                 "aucune jaquette automatique pour « {} »",
@@ -309,24 +212,46 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
     }
 }
 
+fn apply_official(
+    agent: &ureq::Agent,
+    c: &Candidate,
+    game_id: &str,
+    kind: MediaKind,
+    name: &str,
+) -> Option<PathBuf> {
+    let path = fetch(agent, &c.url, game_id, kind, None).ok()?;
+    config::log(format!(
+        "{} de « {name} » : {}{}",
+        kind.label(),
+        c.origin,
+        c.size
+            .map(|(w, h)| format!(" ({w}×{h})"))
+            .unwrap_or_default()
+    ));
+    Some(path)
+}
+
 // ---------------------------------------------------------------- sources officielles
 
-/// Adresse `file://` qu'egui sait lire sur chaque système
-/// (sous Windows, il faut la forme `file:///C:/…`).
-pub fn file_uri(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    if cfg!(windows) {
-        format!("file:///{}", s.replace('\\', "/"))
-    } else {
-        format!("file://{s}")
+/// Encode un texte pour une adresse web.
+pub fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
     }
+    out
 }
 
 fn image_size(path: &Path) -> Option<(u32, u32)> {
     image::image_dimensions(path).ok()
 }
 
-fn official_covers(agent: &ureq::Agent, info: &GameInfo, auto: bool) -> Vec<Candidate> {
+fn official_covers(agent: &ureq::Agent, info: &GameInfo) -> Vec<Candidate> {
     let mut list: Vec<Candidate> = Vec::new();
     let mut push = |c: Candidate| {
         if !list.iter().any(|x| x.url == c.url) {
@@ -348,7 +273,7 @@ fn official_covers(agent: &ureq::Agent, info: &GameInfo, auto: bool) -> Vec<Cand
     // Boutique Steam : uniquement un jeu au nom identique (jamais de jeu « approchant »).
     if info.steam_lookup
         && info.format != CoverFormat::Carre
-        && !(auto && have_official)
+        && !have_official
         && let Ok(ids) = steam_store_lookup(agent, &info.name)
     {
         for id in ids.into_iter().filter(|id| Some(*id) != info.steam_appid) {
@@ -509,7 +434,7 @@ fn steam_assets(agent: &ureq::Agent, appid: u32) -> Option<Assets> {
     );
     let url = format!(
         "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
-        websearch::encode(&input)
+        encode(&input)
     );
     let data: GetItems = agent.get(&url).call().ok()?.body_mut().read_json().ok()?;
     data.response.store_items.into_iter().find_map(|i| i.assets)
@@ -518,7 +443,6 @@ fn steam_assets(agent: &ureq::Agent, appid: u32) -> Option<Assets> {
 fn steam_online_covers(agent: &ureq::Agent, appid: u32, format: CoverFormat) -> Vec<Candidate> {
     let mut out = Vec::new();
     let web = |u: String, size| Candidate {
-        thumb: u.clone(),
         url: u,
         origin: "Steam".into(),
         size,
@@ -565,7 +489,6 @@ fn steam_online_icon(agent: &ureq::Agent, appid: u32) -> Vec<Candidate> {
                 "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{hash}.jpg"
             );
             Candidate {
-                thumb: u.clone(),
                 url: u,
                 origin: "Steam".into(),
                 size: None,
@@ -597,7 +520,7 @@ fn steam_store_lookup(agent: &ureq::Agent, name: &str) -> Result<Vec<u32>, Strin
     }
     let url = format!(
         "https://store.steampowered.com/api/storesearch/?term={}&l=french&cc=FR",
-        websearch::encode(name)
+        encode(name)
     );
     let data: StoreSearch = agent
         .get(&url)
@@ -825,15 +748,15 @@ mod tests {
     }
 
     #[test]
-    fn requete_par_defaut() {
+    fn lien_google_images() {
         assert_eq!(
-            default_query("Deadlock", MediaKind::Cover),
-            "\"Deadlock\" cover"
+            google_images_url("League of Legends", MediaKind::Cover),
+            "https://www.google.com/search?tbm=isch&q=%22League%20of%20Legends%22%20cover"
         );
-        assert_eq!(
-            default_query("League of Legends", MediaKind::Icon),
-            "\"League of Legends\" icon"
-        );
+    }
+
+    #[test]
+    fn noms_simplifies() {
         assert_eq!(simplify("Far Far West™"), simplify("FAR FAR WEST"));
     }
 }
