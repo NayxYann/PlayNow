@@ -201,6 +201,13 @@ fn scan_install(install: &Install) -> Vec<Game> {
             continue;
         };
         let name = ini_value(&text, "name").unwrap_or_else(|| folder.clone());
+        // Icône de l'instance (clé iconKey), si c'est un fichier ajouté par l'utilisateur.
+        let icon_source = ini_value(&text, "iconKey").and_then(|key| {
+            ["png", "jpg", "ico"]
+                .iter()
+                .map(|ext| install.data_dir.join("icons").join(format!("{key}.{ext}")))
+                .find(|p| p.is_file())
+        });
         let mut args = install.program_args.clone();
         args.extend([
             "-d".into(),
@@ -224,6 +231,10 @@ fn scan_install(install: &Install) -> Vec<Game> {
             last_played: None,
             playtime_secs: 0,
             companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source,
+            cover_source: None,
         });
     }
     games

@@ -52,6 +52,12 @@ pub fn scan() -> Vec<Game> {
                 .map(|p| p.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default();
 
+            // GOG fournit l'icône du jeu (goggame-<id>.ico) ; sinon celle de l'exécutable.
+            let icon_source = install_dir
+                .as_ref()
+                .map(|d| d.join(format!("goggame-{game_id}.ico")))
+                .filter(|p| p.is_file())
+                .or_else(|| Some(exe.clone()));
             games.push(Game {
                 id,
                 name,
@@ -68,6 +74,10 @@ pub fn scan() -> Vec<Game> {
                 last_played: None,
                 playtime_secs: 0,
                 companions: Vec::new(),
+                icon: None,
+                icon_custom: false,
+                icon_source,
+                cover_source: None,
             });
         }
     }

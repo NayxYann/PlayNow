@@ -612,6 +612,10 @@ mod tests {
             last_played: None,
             playtime_secs: 0,
             companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source: None,
+            cover_source: None,
         }
     }
 

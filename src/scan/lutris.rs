@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 #[derive(Deserialize)]
 struct Entry {
     id: i64,
+    #[serde(default)]
+    slug: String,
     name: String,
     runner: Option<String>,
     directory: Option<String>,
@@ -23,6 +25,23 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Où Lutris range les icônes et les jaquettes de ses jeux (relatif à ~/.local/share ou ~/.cache).
+const ICON_DIRS: [&str; 2] = ["icons/hicolor/128x128/apps", "lutris/icons"];
+const COVER_DIRS: [&str; 2] = ["lutris/coverart", "lutris/coverart"];
+
+fn lutris_file(dirs_rel: &[&str], name: &str) -> Option<PathBuf> {
+    let bases = [dirs::data_dir(), dirs::cache_dir()];
+    for base in bases.iter().flatten() {
+        for rel in dirs_rel {
+            let p = base.join(rel).join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 pub fn scan() -> Vec<Game> {
@@ -60,6 +79,11 @@ pub fn scan() -> Vec<Game> {
             last_played: None,
             playtime_secs: 0,
             companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source: lutris_file(&ICON_DIRS, &format!("lutris_{}.png", e.slug))
+                .or_else(|| lutris_file(&["lutris/icons"], &format!("{}.png", e.slug))),
+            cover_source: lutris_file(&COVER_DIRS, &format!("{}.jpg", e.slug)),
         })
         .collect()
 }

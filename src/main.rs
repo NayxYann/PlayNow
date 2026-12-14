@@ -5,6 +5,7 @@ mod app;
 mod autostart;
 mod config;
 mod covers;
+mod exeicon;
 mod fonts;
 mod icon;
 #[allow(dead_code)] // toutes les icônes ne servent pas forcément
@@ -16,6 +17,7 @@ mod scan;
 mod textures;
 mod theme;
 mod tray;
+mod websearch;
 
 use eframe::egui;
 use std::sync::Arc;

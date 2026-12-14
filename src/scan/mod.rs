@@ -81,6 +81,8 @@ pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
                 g.last_played = prev.last_played;
                 g.playtime_secs = prev.playtime_secs;
                 g.companions = prev.companions.clone();
+                g.icon = prev.icon.clone();
+                g.icon_custom = prev.icon_custom;
             }
             g
         })

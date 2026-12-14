@@ -40,3 +40,6 @@ pub const CHEVRON: &str = "\u{E06D}"; // chevron-down
 pub const EYE_OFF: &str = "\u{E0BB}"; // eye-off
 pub const QUIT: &str = "\u{E10E}"; // log-out
 pub const SORT: &str = "\u{E37D}"; // arrow-up-down
+pub const PLUS: &str = "\u{E13D}"; // plus
+pub const GLOBE: &str = "\u{E0E8}"; // globe
+pub const MAXIMIZE: &str = "\u{E113}"; // maximize-2

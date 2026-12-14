@@ -144,6 +144,18 @@ pub struct Game {
     /// Programmes à lancer en même temps que le jeu (ex. Porofessor avec League of Legends).
     #[serde(default)]
     pub companions: Vec<Companion>,
+    /// Icône (chemin local), affichée en liste et dans le coin de la jaquette.
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
+    /// Vrai si l'utilisateur a choisi l'icône lui-même (on ne l'écrase jamais).
+    #[serde(default)]
+    pub icon_custom: bool,
+    /// Icône officielle fournie par le launcher : fichier .ico/.png ou exécutable du jeu.
+    #[serde(default)]
+    pub icon_source: Option<PathBuf>,
+    /// Jaquette officielle fournie par le launcher (ex. Lutris).
+    #[serde(default)]
+    pub cover_source: Option<PathBuf>,
 }
 
 /// Programme associé à un jeu : lancé avec lui, éventuellement fermé à la fin de la partie.

@@ -24,9 +24,11 @@ Première version officielle de PlayNow : un lanceur de jeux simple pour Windows
 - Porofessor avec League of Legends et Teamfight Tactics : versions autonome et Overwolf détectées automatiquement.
 - Temps de jeu mesuré pour chaque jeu, et journal détaillé de chaque lancement.
 
-**Jaquettes**
-- Automatiques, sans clé ni compte : cache du client Steam, images officielles Steam, recherche « nom du jeu cover » comme Playnite (DuckDuckGo, Qwant, Bing), puis Wikipédia.
-- Changement manuel : choix parmi les propositions, lien, fichier ou glisser-déposer.
+**Jaquettes et icônes**
+- Chaque jeu a une jaquette et son **icône officielle** : celle du launcher, celle extraite de l'exécutable du jeu, ou celle de Steam. Elle est affichée dans la liste et dans le coin des grandes jaquettes.
+- Fenêtre « Jaquette et icône » inspirée de Playnite : fichier, lien, retirer, recherche web, automatique.
+- Recherche d'images comme Playnite : `"Nom du jeu" cover`, Google, Bing, DuckDuckGo ou Qwant, images aux vraies proportions avec leur taille, résolution, transparent, « Charger plus ».
+- Jaquettes automatiques sans clé ni compte : launcher, cache du client Steam, images officielles Steam, puis recherche web au bon format.
 - Formats portrait, paysage et carré.
 
 **Confort**

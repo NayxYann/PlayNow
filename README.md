@@ -34,8 +34,8 @@ Toutes les intégrations sont **incluses et activées par défaut**. On désacti
 ## Utilisation
 
 - **Clic** sur une jaquette : lance le jeu. En liste, c'est un **double-clic** ou le bouton ▶ au survol.
-- **Clic droit** : jouer ou arrêter le suivi, changer la jaquette, jaquette automatique, retirer la jaquette, programmes associés, ouvrir le dossier du jeu.
-- **Boutons d'affichage** (en haut) : grandes jaquettes, petites jaquettes, ou liste compacte (petite icône carrée, source, temps de jeu, dernière partie).
+- **Clic droit** : jouer ou arrêter le suivi, **Jaquette et icône…**, programmes associés, ouvrir le dossier du jeu.
+- **Boutons d'affichage** (en haut) : grandes jaquettes (avec l'icône officielle du jeu dans le coin), petites jaquettes, ou liste compacte (icône officielle, source, temps de jeu, dernière partie).
 
 ### Porofessor (jeux Riot)
 
@@ -74,19 +74,32 @@ Pour repérer le jeu, PlayNow regarde les processus lancés depuis son dossier d
 
 Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notification** quand le jeu apparaît, puis **revient** à la fin de la partie. Le temps de jeu de chaque partie est ajouté au total du jeu.
 
-### Jaquettes
+### Jaquettes et icônes
 
-Aucune clé ni compte n'est nécessaire. Ordre de recherche :
+Chaque jeu a une **jaquette** et une **icône**. *Clic droit → Jaquette et icône…* ouvre une fenêtre inspirée de l'onglet Média de Playnite : un aperçu de chaque image, sa taille en pixels, et cinq boutons :
 
-1. **Jeu Steam, sur ton disque** : PlayNow reprend la jaquette que le client Steam a déjà téléchargée (`Steam/appcache/librarycache`).
-2. **Jeu Steam, en ligne** : l'API publique de la boutique donne l'adresse exacte des images. C'est indispensable pour les jeux récents (ex. *Far Far West*), dont les images ont une adresse unique : les anciennes adresses « devinées » ne fonctionnent plus pour eux.
-3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté. Cette étape est **sautée pour les jeux Riot et les instances Minecraft**, qui ne sont pas sur Steam.
-4. **Recherche d'images sur Internet, comme Playnite** : *« nom du jeu cover »* (*« Minecraft cover »* pour une instance), **sans filtre de format**, sur DuckDuckGo, puis Qwant, puis Bing si les précédents ne donnent rien. Les images qui ont déjà la bonne forme passent en premier, sinon l'image est recadrée. Ce comportement se désactive dans *Paramètres → Jaquettes*.
-5. **Wikipédia** en dernier recours : l'image principale de l'article du jeu.
+| Bouton | Action |
+|---|---|
+| ＋ | Choisir un fichier sur l'ordinateur (pour l'icône, on peut aussi choisir un `.exe` : son icône est extraite) |
+| 🔗 | Depuis un lien (adresse web ou chemin) |
+| 🗑 | Retirer l'image |
+| 🌐 | **Rechercher sur Internet** |
+| ✨ | Automatique : remettre l'image officielle |
 
-Si aucune jaquette n'est trouvée, le journal indique la réponse de chaque source.
+**Recherche sur Internet** (comme la fenêtre « Google Images » de Playnite) :
+- la recherche par défaut est `"Nom du jeu" cover` (ou `"Nom du jeu" icon`). Les guillemets imposent le nom exact, ce qui donne des résultats cohérents ;
+- les images sont affichées **avec leurs vraies proportions** (jamais étirées), avec leur taille dessous ;
+- en bas : **Chercher**, le **moteur** (Google par défaut, Bing, DuckDuckGo, Qwant), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
+- si un moteur ne répond pas, PlayNow passe tout seul au suivant ;
+- les images officielles (Steam, launcher, exécutable du jeu) sont proposées en tête ;
+- un clic sélectionne une image, un double-clic l'applique.
 
-Dans la fenêtre « Changer la jaquette », chaque vignette indique sa source et sa taille. Tu peux modifier la recherche, coller un lien ou un chemin, ou **glisser-déposer** une image. Une jaquette choisie à la main n'est jamais remplacée automatiquement. Les jaquettes introuvables sont notées dans le journal.
+Les images sont gardées entières (réduites seulement si elles sont très grandes) : une image paysage reste paysage. Dans la grille, la jaquette est recadrée pour remplir la carte, comme dans Playnite.
+
+**Automatiquement, sans clé ni compte :**
+- **icône** : l'icône officielle du jeu, c'est-à-dire le fichier fourni par le launcher (`.ico` de GOG et de Riot, icônes de Lutris et de MultiMC), l'icône **extraite de l'exécutable du jeu** (ça marche aussi sous Linux pour les jeux Windows), ou l'icône Steam ;
+- **jaquette** : la jaquette du launcher (Lutris), celle du client Steam sur ton disque, les images officielles de la boutique Steam (y compris pour les jeux Epic ou GOG qui existent sur Steam sous le même nom), puis la recherche `"Nom du jeu" cover`. Dans ce dernier cas, seule une image au bon format est appliquée automatiquement ;
+- une image choisie à la main n'est jamais remplacée automatiquement. Ce qui n'a pas été trouvé est noté dans le journal.
 
 ## Réglages
 
@@ -159,7 +172,9 @@ src/
 ├── model.rs       Game, Source, LaunchMethod
 ├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
-├── covers.rs      recherche (cache Steam, boutique Steam, DuckDuckGo, Bing) et cache des jaquettes
+├── covers.rs      jaquettes et icônes : sources officielles, automatique, cache
+├── websearch.rs   recherche d'images (Google, Bing, DuckDuckGo, Qwant)
+├── exeicon.rs     icône officielle extraite de l'exécutable du jeu
 ├── textures.rs    chargement des jaquettes en mémoire graphique
 ├── theme.rs       modes clair / sombre / système, palettes, couleur personnalisée
 ├── porofessor.rs  détection et lancement de Porofessor (autonome, Overwolf, raccourci)

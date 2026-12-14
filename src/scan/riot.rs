@@ -94,6 +94,13 @@ fn scan_in(data: &Path) -> Vec<Game> {
         if patchline != "live" {
             name = format!("{name} ({patchline})");
         }
+        // Le client Riot garde l'icône de chaque jeu dans son dossier de métadonnées.
+        let icon_source = std::fs::read_dir(entry.path()).ok().and_then(|files| {
+            files
+                .flatten()
+                .map(|f| f.path())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ico")))
+        });
         games.push(Game {
             id: format!("riot:{folder}"),
             name,
@@ -113,6 +120,10 @@ fn scan_in(data: &Path) -> Vec<Game> {
             last_played: None,
             playtime_secs: 0,
             companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source,
+            cover_source: None,
         });
     }
     games

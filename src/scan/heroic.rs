@@ -34,6 +34,10 @@ fn make_game(app: &str, runner: &str, title: String, install: Option<PathBuf>) -
         last_played: None,
         playtime_secs: 0,
         companions: Vec::new(),
+        icon: None,
+        icon_custom: false,
+        icon_source: None,
+        cover_source: None,
     }
 }
 
@@ -85,7 +89,11 @@ pub fn scan() -> Vec<Game> {
                     .get("install_path")
                     .and_then(Value::as_str)
                     .map(PathBuf::from);
-                games.push(make_game(&app, "legendary", title, install));
+                // Icône : celle de l'exécutable du jeu (clé « executable » de Legendary).
+                let exe = info.get("executable").and_then(Value::as_str);
+                let mut game = make_game(&app, "legendary", title, install.clone());
+                game.icon_source = install.zip(exe).map(|(d, e)| d.join(e));
+                games.push(game);
             }
         }
 
@@ -115,7 +123,12 @@ pub fn scan() -> Vec<Game> {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| app.to_string())
                 });
-                games.push(make_game(app, "gog", title, install));
+                // GOG fournit l'icône du jeu (goggame-<id>.ico).
+                let mut game = make_game(app, "gog", title, install.clone());
+                game.icon_source = install
+                    .map(|d| d.join(format!("goggame-{app}.ico")))
+                    .filter(|p| p.is_file());
+                games.push(game);
             }
         }
     }

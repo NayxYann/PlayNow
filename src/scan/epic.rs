@@ -13,6 +13,7 @@ struct Manifest {
     catalog_namespace: Option<String>,
     catalog_item_id: Option<String>,
     main_game_app_name: Option<String>,
+    launch_executable: Option<String>,
     #[serde(default)]
     app_categories: Vec<String>,
     #[serde(default, rename = "bIsIncompleteInstall")]
@@ -68,6 +69,11 @@ pub fn scan() -> Vec<Game> {
             _ => format!("com.epicgames.launcher://apps/{app}?action=launch&silent=true"),
         };
 
+        // Icône officielle : celle de l'exécutable lancé par Epic.
+        let icon_source = match (&m.install_location, &m.launch_executable) {
+            (Some(dir), Some(exe)) => Some(PathBuf::from(dir).join(exe)),
+            _ => None,
+        };
         games.push(Game {
             id: format!("epic:{app}"),
             name,
@@ -80,6 +86,10 @@ pub fn scan() -> Vec<Game> {
             last_played: None,
             playtime_secs: 0,
             companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source,
+            cover_source: None,
         });
     }
     games
