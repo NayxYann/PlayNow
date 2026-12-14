@@ -271,14 +271,15 @@ mod tests {
 
     #[test]
     fn normalisation() {
-        assert_eq!(norm("/home/a/Games/X/"), "/home/a/Games/X");
-        assert_eq!(
-            norm(r"C:\Jeux\X"),
+        // Sous Windows, la casse n'a pas d'importance : on compare en minuscules.
+        let expected = |s: &str| {
             if cfg!(windows) {
-                "c:/jeux/x"
+                s.to_lowercase()
             } else {
-                "C:/Jeux/X"
+                s.to_string()
             }
-        );
+        };
+        assert_eq!(norm("/home/a/Games/X/"), expected("/home/a/Games/X"));
+        assert_eq!(norm(r"C:\Jeux\X"), expected("C:/Jeux/X"));
     }
 }
