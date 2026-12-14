@@ -317,7 +317,26 @@ mod tests {
                     transparent: false,
                     size: None,
                 };
-                let list = search(&agent, &q).expect("Bing");
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let list = match search(&agent, &q) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let url = format!(
+                            "https://www.bing.com/images/async?q={}&first=1&count=35&async=1&mmasync=1&setlang=fr",
+                            encode(text)
+                        );
+                        let html = get_text(&agent, &url, Some("SRCHHPGUSR=ADLT=MODERATE"))
+                            .unwrap_or_else(|e| format!("ERREUR {e}"));
+                        let start: String = html.chars().take(600).collect();
+                        println!(
+                            "[{round}] {text} : {e} — page de {} octets, iusc={}, m=={}\n{start}",
+                            html.len(),
+                            html.matches("iusc").count(),
+                            html.matches(" m=\"").count()
+                        );
+                        panic!("Bing vide");
+                    }
+                };
                 let score = relevance(&list, &query_words(text));
                 println!(
                     "[{round}] {text} : {} images, pertinence {score:.2}",
