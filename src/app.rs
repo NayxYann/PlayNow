@@ -180,6 +180,10 @@ struct ImageSearch {
     /// à l'ouverture. Dès que l'utilisateur choisit un moteur ou relance, on s'y tient.
     auto_fallback: bool,
     selected: Option<String>,
+    /// Google (dans le navigateur) : images copiées par l'utilisateur.
+    copied: Vec<Candidate>,
+    /// Google : adresse collée à la main.
+    paste: String,
 }
 
 impl ImageSearch {
@@ -236,6 +240,12 @@ pub struct PlayNowApp {
 
     media: Option<MediaEditor>,
     img_search: Option<ImageSearch>,
+    /// Presse-papiers surveillé pendant une recherche Google (dans le navigateur).
+    clip: Option<crate::clipboard::Watcher>,
+    /// Logo de la barre du haut : la vraie icône de l'application, à la couleur du thème.
+    logo: Option<(Color32, egui::TextureHandle)>,
+    clip_count: u32,
+    clip_next: f64,
     /// Fichiers choisis dans le sélecteur du système (thread séparé).
     file_tx: Sender<(String, MediaKind, std::path::PathBuf)>,
     file_rx: Receiver<(String, MediaKind, std::path::PathBuf)>,
@@ -294,6 +304,10 @@ impl PlayNowApp {
             quitting: false,
             media: None,
             img_search: None,
+            clip: None,
+            logo: None,
+            clip_count: 0,
+            clip_next: 0.0,
             file_tx,
             file_rx,
             pending_relaunch: HashSet::new(),
@@ -742,7 +756,7 @@ impl PlayNowApp {
                     Err(e) if s.auto_fallback && query.page == 0 && s.results.is_empty() => {
                         // Le moteur n'a rien donné : on essaie automatiquement le suivant.
                         s.tried.push(query.engine);
-                        match Engine::ALL.into_iter().find(|e| !s.tried.contains(e)) {
+                        match Engine::AUTOMATIC.into_iter().find(|e| !s.tried.contains(e)) {
                             Some(next) => {
                                 s.message = Some(format!(
                                     "{} n'a rien renvoyé ({e}). Résultats de {} à la place ; \
@@ -825,20 +839,29 @@ impl PlayNowApp {
             // Moteur choisi par l'utilisateur : on s'y tient, même s'il ne répond pas.
             auto_fallback: self.settings.image_engine.is_none(),
             selected: None,
+            copied: Vec::new(),
+            paste: String::new(),
         };
         let q = s.web_query(0);
         s.query = Some(q.clone());
+        let browser = s.engine.in_browser();
+        if browser {
+            s.loading = false;
+            self.clip = None;
+        }
         let info = self.game_info(&game);
         let _ = self.cover_tx.send(CoverJob::Official {
             game_id: id.to_string(),
             kind,
             info,
         });
-        let _ = self.cover_tx.send(CoverJob::Web {
-            game_id: id.to_string(),
-            kind,
-            query: q,
-        });
+        if !browser {
+            let _ = self.cover_tx.send(CoverJob::Web {
+                game_id: id.to_string(),
+                kind,
+                query: q,
+            });
+        }
         self.img_search = Some(s);
     }
 
@@ -1040,22 +1063,31 @@ impl PlayNowApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
-            // Logo : l'icône de l'application, aux couleurs du thème.
-            let (r, logo) = ui.allocate_exact_size(vec2(132.0, 32.0), Sense::click());
-            let icon_rect = Rect::from_min_size(r.min + vec2(0.0, 3.0), vec2(26.0, 26.0));
-            ui.painter()
-                .rect_filled(icon_rect, CornerRadius::same(7), p().accent);
-            let c = icon_rect.center() + vec2(1.5, 0.0);
-            let t = 6.5;
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![
-                    Pos2::new(c.x - t * 0.7, c.y - t),
-                    Pos2::new(c.x + t, c.y),
-                    Pos2::new(c.x - t * 0.7, c.y + t),
-                ],
-                p().on_accent,
-                Stroke::NONE,
-            ));
+            // Logo : la vraie icône de l'application (la même que la fenêtre et la zone de
+            // notification), aux couleurs du thème.
+            let (r, logo) = ui.allocate_exact_size(vec2(132.0, BAR_H), Sense::click());
+            let icon_rect =
+                Rect::from_center_size(Pos2::new(r.left() + 14.0, r.center().y), vec2(28.0, 28.0));
+            let accent = p().accent;
+            if self.logo.as_ref().is_none_or(|(c, _)| *c != accent) {
+                let size = 64;
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [size, size],
+                    &crate::icon::rgba(size as u32, accent, Color32::WHITE),
+                );
+                let tex =
+                    ui.ctx()
+                        .load_texture("logo-playnow", image, egui::TextureOptions::LINEAR);
+                self.logo = Some((accent, tex));
+            }
+            if let Some((_, tex)) = &self.logo {
+                ui.painter().image(
+                    tex.id(),
+                    icon_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             ui.painter().text(
                 Pos2::new(icon_rect.right() + 10.0, r.center().y),
                 Align2::LEFT_CENTER,
@@ -1074,13 +1106,22 @@ impl PlayNowApp {
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text(format!("{}   Rechercher un jeu…", icons::SEARCH))
                     .desired_width(280.0)
-                    .margin(vec2(12.0, 7.0)),
+                    .min_size(vec2(280.0, BAR_H))
+                    .align(Align2::LEFT_CENTER)
+                    .margin(vec2(12.0, 0.0)),
             );
             if search.changed() {
                 self.view = View::Library;
             }
             if !self.search.is_empty()
-                && icon_button(ui, icons::CLOSE, false, "Effacer la recherche").clicked()
+                && icon_button_sized(
+                    ui,
+                    icons::CLOSE,
+                    false,
+                    "Effacer la recherche",
+                    vec2(BAR_H, BAR_H),
+                )
+                .clicked()
             {
                 self.search.clear();
             }
@@ -1088,6 +1129,8 @@ impl PlayNowApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
+                // Tous les contrôles de la barre font la même hauteur.
+                ui.spacing_mut().interact_size.y = BAR_H;
                 let in_integrations = matches!(self.view, View::Integrations(_));
                 if nav_button(ui, in_integrations, icons::PUZZLE, "Intégrations").clicked() {
                     self.view = View::Integrations(None);
@@ -1108,12 +1151,13 @@ impl PlayNowApp {
                 }
                 ui.add_space(12.0);
                 if self.scan_rx.is_some() {
-                    ui.add_sized([32.0, 30.0], egui::Spinner::new().size(16.0));
-                } else if icon_button(
+                    ui.add_sized([BAR_H, BAR_H], egui::Spinner::new().size(16.0));
+                } else if icon_button_sized(
                     ui,
                     icons::REFRESH,
                     false,
                     "Actualiser : relire les launchers (jeux installés ou désinstallés)",
+                    vec2(BAR_H, BAR_H),
                 )
                 .clicked()
                 {
@@ -1122,29 +1166,56 @@ impl PlayNowApp {
 
                 if self.view == View::Library {
                     ui.add_space(8.0);
-                    // Boutons d'affichage, comme dans l'explorateur de fichiers.
-                    egui::Frame::new()
-                        .fill(p().button)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(2))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for (mode, icon, tip) in [
-                                (ViewMode::Liste, icons::LIST, "Liste détaillée"),
-                                (
-                                    ViewMode::GrilleCompacte,
-                                    icons::GRID_SMALL,
-                                    "Petites jaquettes",
-                                ),
-                                (ViewMode::Grille, icons::GRID, "Grandes jaquettes"),
-                            ] {
-                                if icon_button(ui, icon, self.settings.view_mode == mode, tip)
-                                    .clicked()
-                                {
-                                    self.settings.view_mode = mode;
-                                }
-                            }
-                        });
+                    // Boutons d'affichage, comme dans l'explorateur de fichiers : un groupe
+                    // de la hauteur de la barre, chaque bouton centré dans sa case.
+                    let modes = [
+                        (ViewMode::Liste, icons::LIST, "Liste détaillée"),
+                        (
+                            ViewMode::GrilleCompacte,
+                            icons::GRID_SMALL,
+                            "Petites jaquettes",
+                        ),
+                        (ViewMode::Grille, icons::GRID, "Grandes jaquettes"),
+                    ];
+                    let (pad, gap, cell) = (2.0, 2.0, vec2(30.0, BAR_H - 4.0));
+                    let n = modes.len() as f32;
+                    let (group, _) = ui.allocate_exact_size(
+                        vec2(pad * 2.0 + cell.x * n + gap * (n - 1.0), BAR_H),
+                        Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(group, CornerRadius::same(8), p().button);
+                    // Affichés de gauche à droite : grandes, petites, liste.
+                    for (i, (mode, icon, tip)) in modes.iter().rev().enumerate() {
+                        let rect = Rect::from_min_size(
+                            group.min + vec2(pad + i as f32 * (cell.x + gap), pad),
+                            cell,
+                        );
+                        let selected = self.settings.view_mode == *mode;
+                        let resp =
+                            ui.interact(rect, ui.scope_id().with(("vue", i)), Sense::click());
+                        let radius = CornerRadius::same(6);
+                        if selected {
+                            ui.painter()
+                                .rect_filled(rect, radius, p().accent.gamma_multiply(0.22));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, radius, p().button_hover);
+                        }
+                        paint_icon(
+                            ui.painter(),
+                            rect.center(),
+                            icon,
+                            16.0,
+                            if selected { p().accent } else { p().text },
+                        );
+                        if resp
+                            .on_hover_text(*tip)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.settings.view_mode = *mode;
+                        }
+                    }
                     ui.add_space(8.0);
                     egui::ComboBox::from_id_salt("sort")
                         .selected_text(format!(
@@ -1906,11 +1977,11 @@ impl PlayNowApp {
                             Some(t) => paint_texture_fit(ui, rect, t, 6),
                             None => {
                                 ui.painter().rect_filled(rect, CornerRadius::same(6), p().card);
-                                ui.painter().text(
+                                paint_icon(
+                                    ui.painter(),
                                     rect.center(),
-                                    Align2::CENTER_CENTER,
                                     icons::IMAGE,
-                                    FontId::proportional(28.0),
+                                    28.0,
                                     p().muted,
                                 );
                             }
@@ -1980,6 +2051,39 @@ impl PlayNowApp {
         }
     }
 
+    /// Google dans le navigateur : regarde (deux fois par seconde) si une image a été copiée.
+    fn poll_clipboard(&mut self, ctx: &egui::Context, s: &mut ImageSearch) {
+        let now = ctx.input(|i| i.time);
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        if now < self.clip_next {
+            return;
+        }
+        self.clip_next = now + 0.5;
+        let watcher = self.clip.get_or_insert_with(crate::clipboard::Watcher::new);
+        if !watcher.available() {
+            s.message = Some(
+                "Presse-papiers inaccessible : colle l'adresse de l'image dans le champ.".into(),
+            );
+            return;
+        }
+        self.clip_count += 1;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let file = config::covers_dir().join(format!("copie-{stamp}-{}.png", self.clip_count));
+        match watcher.poll(&file) {
+            Some(crate::clipboard::Copied::Url(url)) => add_copied_url(s, url),
+            Some(crate::clipboard::Copied::File(path)) => {
+                let path_str = path.to_string_lossy().into_owned();
+                push_copied(s, path_str, covers::file_uri(&path));
+                if let Some(c) = s.copied.first_mut() {
+                    c.size = image::image_dimensions(&path).ok();
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Recherche d'images, comme « Google Images » dans Playnite : grille aux vraies
     /// proportions, taille sous chaque image, moteur, recherche, résolution, transparent.
     fn search_window(&mut self, ctx: &egui::Context) {
@@ -1990,12 +2094,13 @@ impl PlayNowApp {
         let mut apply: Option<String> = None;
         let mut search = false;
         let mut engine_chosen = false;
+        let mut open_browser = false;
         let mut more = false;
         let mut cancel = false;
         let kind = s.kind;
         let cell = match kind {
-            MediaKind::Cover => vec2(196.0, 236.0),
-            MediaKind::Icon => vec2(124.0, 146.0),
+            MediaKind::Cover => vec2(196.0, 244.0),
+            MediaKind::Icon => vec2(124.0, 154.0),
         };
 
         egui::Window::new(format!(
@@ -2047,33 +2152,38 @@ impl PlayNowApp {
                         });
                         ui.add_space(6.0);
                     }
-                    ui.label(fonts_label(&format!("Internet — {}", s.engine.label())));
-                    if let Some(m) = &s.message {
-                        ui.label(RichText::new(m).size(12.5).color(p().orange));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for c in &s.results {
-                            let r = image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
-                            if r.double_clicked() {
-                                apply = Some(c.url.clone());
-                            } else if r.clicked() {
-                                s.selected = Some(c.url.clone());
-                            }
+                    if s.engine.in_browser() {
+                        google_panel(ui, &mut s, cell, &mut apply, &mut open_browser);
+                    } else {
+                        ui.label(fonts_label(&format!("Internet — {}", s.engine.label())));
+                        if let Some(m) = &s.message {
+                            ui.label(RichText::new(m).size(12.5).color(p().orange));
                         }
-                    });
-                    if s.loading {
-                        ui.add(egui::Spinner::new().size(22.0));
-                    } else if !s.results.is_empty() {
-                        ui.vertical_centered(|ui| {
-                            if ui.button("Charger plus").clicked() {
-                                more = true;
+                        ui.horizontal_wrapped(|ui| {
+                            for c in &s.results {
+                                let r =
+                                    image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
+                                if r.double_clicked() {
+                                    apply = Some(c.url.clone());
+                                } else if r.clicked() {
+                                    s.selected = Some(c.url.clone());
+                                }
                             }
                         });
+                        if s.loading {
+                            ui.add(egui::Spinner::new().size(22.0));
+                        } else if !s.results.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                if ui.button("Charger plus").clicked() {
+                                    more = true;
+                                }
+                            });
+                        }
                     }
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                if nav_button(ui, false, icons::SEARCH, "Chercher").clicked() {
+                if ui.button(format!("{}  Chercher", icons::SEARCH)).clicked() {
                     search = true;
                 }
                 egui::ComboBox::from_id_salt("moteur")
@@ -2156,11 +2266,30 @@ impl PlayNowApp {
             });
         });
 
+        if s.engine.in_browser() {
+            if search || engine_chosen {
+                // Google : pas de recherche par PlayNow, on surveille le presse-papiers.
+                s.message = None;
+                s.loading = false;
+                if engine_chosen || self.clip.is_none() {
+                    self.clip = Some(crate::clipboard::Watcher::new());
+                }
+            }
+            if search {
+                open_browser = true;
+            }
+            more = false;
+        }
+        if open_browser {
+            let _ = open::that(s.engine.browser_url(s.text.trim()));
+        }
         if engine_chosen && self.settings.image_engine != Some(s.engine) {
             self.settings.image_engine = Some(s.engine);
             config::save_settings(&self.settings);
         }
-        if search || more {
+        if s.engine.in_browser() {
+            self.poll_clipboard(ctx, &mut s);
+        } else if search || more {
             // L'utilisateur a relancé lui-même : plus de changement de moteur automatique.
             s.auto_fallback = false;
             let page = if more {
@@ -2222,13 +2351,26 @@ impl PlayNowApp {
                         &mut s.tray_enabled,
                         "Afficher l'icône de PlayNow dans la zone de notification",
                     );
-                    ui.add_enabled(
-                        s.tray_enabled,
-                        egui::Checkbox::new(
-                            &mut s.close_to_tray,
-                            "Fermer la fenêtre la cache au lieu de quitter PlayNow",
-                        ),
-                    );
+                    ui.add_enabled_ui(s.tray_enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Bouton fermer (×) de la fenêtre :");
+                            let label = |tray: bool| {
+                                if tray {
+                                    "Réduire dans la zone de notification"
+                                } else {
+                                    "Quitter PlayNow complètement"
+                                }
+                            };
+                            egui::ComboBox::from_id_salt("close_action")
+                                .selected_text(label(s.close_to_tray && s.tray_enabled))
+                                .width(260.0)
+                                .show_ui(ui, |ui| {
+                                    for v in [true, false] {
+                                        ui.selectable_value(&mut s.close_to_tray, v, label(v));
+                                    }
+                                });
+                        });
+                    });
                     hint(
                         ui,
                         "Le menu de l'icône permet de rouvrir PlayNow, de relancer un jeu récent ou de quitter.",
@@ -2399,7 +2541,7 @@ impl PlayNowApp {
                         ui,
                         "Comme Playnite, sans clé ni compte. Ordre : jaquette du client Steam (sur ton disque), \
                          image officielle de la boutique Steam (aussi pour les jeux Epic, GOG… présents sur Steam), \
-                         puis recherche d'images « nom du jeu cover » (DuckDuckGo, Bing en secours). \
+                         puis recherche d'images « nom du jeu cover » (Bing, puis DuckDuckGo et Qwant en secours). \
                          Les images qui ont déjà la bonne forme passent en premier ; sinon l'image est recadrée.",
                     );
                 });
@@ -3225,6 +3367,107 @@ fn paint_texture_fit(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius:
 }
 
 /// Case de la fenêtre de recherche : image aux vraies proportions, taille et source dessous.
+/// Partie « Google Images » de la fenêtre de recherche : la recherche se fait dans le
+/// navigateur, les images copiées apparaissent ici.
+fn google_panel(
+    ui: &mut egui::Ui,
+    s: &mut ImageSearch,
+    cell: Vec2,
+    apply: &mut Option<String>,
+    open_browser: &mut bool,
+) {
+    ui.label(fonts_label("Google Images — dans ton navigateur"));
+    ui.label(
+        RichText::new(
+            "Google n'accepte les recherches que depuis un navigateur. Ouvre la recherche, \
+             clique sur l'image voulue puis clic droit → « Copier l'image » (ou « Copier \
+             l'adresse de l'image ») : elle apparaît ici aussitôt.",
+        )
+        .size(12.5)
+        .color(p().muted),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("{}  Ouvrir Google Images", icons::GLOBE))
+                        .color(p().on_accent),
+                )
+                .fill(p().accent)
+                .min_size(vec2(0.0, 30.0)),
+            )
+            .clicked()
+        {
+            *open_browser = true;
+        }
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut s.paste)
+                .hint_text("ou colle l'adresse d'une image (Ctrl+V)")
+                .desired_width(320.0)
+                .margin(vec2(8.0, 7.0)),
+        );
+        if r.changed()
+            && let Some(url) = crate::clipboard::image_url(&s.paste)
+        {
+            add_copied_url(s, url);
+            s.paste.clear();
+        }
+    });
+    if s.copied.is_empty() {
+        ui.add_space(10.0);
+        ui.label(RichText::new("En attente d'une image copiée…").color(p().muted));
+        return;
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        for c in &s.copied {
+            let r = image_cell(ui, c, cell, s.selected.as_ref() == Some(&c.url));
+            if r.double_clicked() {
+                *apply = Some(c.url.clone());
+            } else if r.clicked() {
+                s.selected = Some(c.url.clone());
+            }
+        }
+    });
+}
+
+/// Adresse copiée : une image intégrée (`data:`) est d'abord enregistrée dans un fichier.
+fn add_copied_url(s: &mut ImageSearch, url: String) {
+    if url.starts_with("data:") {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = config::covers_dir().join(format!("copie-{stamp}.png"));
+        if crate::clipboard::save_data_url(&url, &path).is_some() {
+            push_copied(
+                s,
+                path.to_string_lossy().into_owned(),
+                covers::file_uri(&path),
+            );
+        } else {
+            s.message = Some("Image copiée illisible.".into());
+        }
+    } else {
+        push_copied(s, url.clone(), url);
+    }
+}
+
+/// Ajoute une image copiée en tête de liste et la sélectionne.
+fn push_copied(s: &mut ImageSearch, url: String, thumb: String) {
+    s.copied.retain(|c| c.url != url);
+    s.copied.insert(
+        0,
+        Candidate {
+            url: url.clone(),
+            thumb,
+            origin: "Google".into(),
+            size: None,
+        },
+    );
+    s.selected = Some(url);
+}
+
 fn image_cell(ui: &mut egui::Ui, c: &Candidate, cell: Vec2, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -3251,7 +3494,7 @@ fn image_cell(ui: &mut egui::Ui, c: &Candidate, cell: Vec2, selected: bool) -> e
             },
         );
     }
-    let area = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 30.0));
+    let area = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 38.0));
     let poll = ui.ctx().try_load_texture(
         &c.thumb,
         egui::TextureOptions::LINEAR,
@@ -3291,17 +3534,17 @@ fn image_cell(ui: &mut egui::Ui, c: &Candidate, cell: Vec2, selected: bool) -> e
         None => String::new(),
     };
     painter.text(
-        Pos2::new(rect.center().x, rect.bottom() - 18.0),
+        Pos2::new(rect.center().x, rect.bottom() - 25.0),
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(12.5),
         p().text,
     );
     painter.text(
-        Pos2::new(rect.center().x, rect.bottom() - 6.0),
+        Pos2::new(rect.center().x, rect.bottom() - 11.0),
         Align2::CENTER_CENTER,
         &c.origin,
-        FontId::proportional(10.0),
+        FontId::proportional(10.5),
         p().muted,
     );
     resp.on_hover_text(format!("{} — double-clic pour choisir", c.origin))
@@ -3512,11 +3755,11 @@ fn sidebar_item(
     let x = rect.left() + 16.0;
     match icon {
         Some(icon) => {
-            painter.text(
+            paint_icon(
+                painter,
                 Pos2::new(x, rect.center().y),
-                Align2::CENTER_CENTER,
                 icon,
-                FontId::proportional(16.0),
+                16.0,
                 if selected { p().accent } else { p().muted },
             );
         }
@@ -3555,10 +3798,9 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: &str, label: &str) -> egu
         FontId::proportional(14.0)
     };
     let color = if selected { p().on_accent } else { p().text };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(format!("{icon}  {label}"), font, color);
-    let size = galley.size() + vec2(26.0, 14.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let (icon_w, gap, pad) = (16.0, 8.0, 13.0);
+    let size = vec2(pad * 2.0 + icon_w + gap + galley.size().x, BAR_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let radius = CornerRadius::same(p().radius.min(8));
     if selected {
@@ -3566,8 +3808,16 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: &str, label: &str) -> egu
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, radius, p().button);
     }
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, color);
+    let y = rect.center().y;
+    paint_icon(
+        ui.painter(),
+        Pos2::new(rect.left() + pad + icon_w / 2.0, y),
+        icon,
+        16.0,
+        color,
+    );
+    let text_pos = Pos2::new(rect.left() + pad + icon_w + gap, y - galley.size().y / 2.0);
+    ui.painter().galley(text_pos.round(), galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -3593,8 +3843,34 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 }
 
 /// Petit bouton carré avec une icône (et une infobulle).
+/// Hauteur commune des contrôles de la barre du haut (recherche, tri, boutons).
+const BAR_H: f32 = 32.0;
+
+/// Dessine une icône Lucide centrée sur son dessin réel (et non sur la boîte de la ligne de
+/// texte, plus haute que le dessin) : elle tombe pile au milieu de sa case.
+fn paint_icon(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, color: Color32) {
+    let galley = painter.layout_no_wrap(icon.to_string(), FontId::proportional(size), color);
+    let bounds = galley.mesh_bounds;
+    let offset = if bounds.is_finite() && bounds.is_positive() {
+        bounds.center().to_vec2()
+    } else {
+        galley.size() / 2.0
+    };
+    painter.galley((center - offset).round(), galley, color);
+}
+
 fn icon_button(ui: &mut egui::Ui, icon: &str, selected: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 28.0), Sense::click());
+    icon_button_sized(ui, icon, selected, tip, vec2(32.0, 28.0))
+}
+
+fn icon_button_sized(
+    ui: &mut egui::Ui,
+    icon: &str,
+    selected: bool,
+    tip: &str,
+    size: Vec2,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let radius = CornerRadius::same(p().radius.min(7));
     if selected {
         ui.painter()
@@ -3602,11 +3878,11 @@ fn icon_button(ui: &mut egui::Ui, icon: &str, selected: bool, tip: &str) -> egui
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, radius, p().button_hover);
     }
-    ui.painter().text(
+    paint_icon(
+        ui.painter(),
         rect.center(),
-        Align2::CENTER_CENTER,
         icon,
-        FontId::proportional(16.0),
+        16.0,
         if selected { p().accent } else { p().text },
     );
     resp.on_hover_text(tip)

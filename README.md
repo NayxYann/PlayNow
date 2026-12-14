@@ -86,10 +86,12 @@ Chaque jeu a une **jaquette** et une **icône**. *Clic droit → Jaquette et ic�
 | 🌐 | **Rechercher sur Internet** |
 | ✨ | Automatique : remettre l'image officielle |
 
+**Google Images** ne répond plus aux applications : en choisissant Google, la recherche s'ouvre dans ton navigateur. Clic droit sur une image → *Copier l'image* (ou *Copier l'adresse de l'image*) : PlayNow la voit dans le presse-papiers et l'affiche aussitôt ; on peut aussi coller une adresse dans le champ.
+
 **Recherche sur Internet** (comme la fenêtre « Google Images » de Playnite) :
 - la recherche par défaut est `"Nom du jeu" cover` (ou `"Nom du jeu" icon`). Les guillemets imposent le nom exact, ce qui donne des résultats cohérents ;
 - les images sont affichées **avec leurs vraies proportions** (jamais étirées), avec leur taille dessous ;
-- en bas : **Chercher**, le **moteur** (Google par défaut, Bing, DuckDuckGo, Qwant), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
+- en bas : **Chercher**, le **moteur** (Bing par défaut, DuckDuckGo, Qwant ou Google ; le choix est retenu), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
 - si un moteur ne répond pas, PlayNow passe tout seul au suivant ;
 - les images officielles (Steam, launcher, exécutable du jeu) sont proposées en tête ;
 - un clic sélectionne une image, un double-clic l'applique.
@@ -108,7 +110,7 @@ Comme dans Playnite, ils sont séparés en deux zones.
 Les trois boutons en haut à droite (📚 Bibliothèque, ⚙ Paramètres, 🧩 Intégrations) permettent de passer d'une zone à l'autre en un clic.
 
 **⚙ Paramètres** (l'application) :
-- *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, fermer la fenêtre pour la cacher.
+- *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, action du bouton fermer (×) : réduire dans la zone de notification ou quitter complètement.
 - *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
 - *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Gris en premier et par défaut, Bleu, Vert, Rose, Personnalisé). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Personnalisé* construit toute la palette à partir d'une seule couleur (pastilles prêtes à l'emploi + sélecteur libre), ajustée automatiquement pour que le texte reste lisible. On y règle aussi la taille et le format des jaquettes.
 - *Jaquettes* : recherche automatique, recherche web, re-télécharger.
@@ -183,7 +185,8 @@ src/
 ├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
 ├── covers.rs      jaquettes et icônes : sources officielles, automatique, cache
-├── websearch.rs   recherche d'images (Google, Bing, DuckDuckGo, Qwant)
+├── websearch.rs   recherche d'images (Bing, DuckDuckGo, Qwant ; Google dans le navigateur)
+├── clipboard.rs   image copiée depuis le navigateur (Google Images)
 ├── exeicon.rs     icône officielle extraite de l'exécutable du jeu
 ├── textures.rs    chargement des jaquettes en mémoire graphique
 ├── theme.rs       modes clair / sombre / système, palettes, couleur personnalisée

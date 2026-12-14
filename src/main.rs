@@ -3,6 +3,7 @@
 
 mod app;
 mod autostart;
+mod clipboard;
 mod config;
 mod covers;
 mod exeicon;

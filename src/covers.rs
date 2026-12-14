@@ -274,7 +274,7 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
                 return None;
             }
             // Comme Playnite : `"Nom du jeu" cover`, première image au bon format.
-            for engine in Engine::ALL {
+            for engine in Engine::AUTOMATIC {
                 let q = WebQuery {
                     text: default_query(&info.name, kind),
                     engine,
@@ -705,6 +705,19 @@ fn fetch(
     check: Option<CoverFormat>,
 ) -> Result<PathBuf, String> {
     let source = source.trim().trim_matches('"');
+    // Image intégrée (« Copier l'adresse de l'image » sur une miniature Google).
+    if let Some(rest) = source.strip_prefix("data:image/") {
+        use base64::Engine as _;
+        let data = rest
+            .split_once(";base64,")
+            .map(|(_, d)| d)
+            .ok_or("image intégrée illisible")?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .map_err(|_| "image intégrée illisible".to_string())?;
+        let (img, alpha) = decode(&bytes)?;
+        return store(img, alpha, game_id, kind, check);
+    }
     if source.starts_with("http://") || source.starts_with("https://") {
         let bytes = agent
             .get(source)

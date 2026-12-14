@@ -6,16 +6,18 @@
 //!   et leur taille quand le moteur la donne.
 //! - Options : moteur, page suivante (« Charger plus »), fond transparent, taille exacte.
 //!
-//! Moteurs : Google (par défaut, comme Playnite), Bing, DuckDuckGo, Qwant. Le moteur choisi
-//! par l'utilisateur est respecté ; seule la toute première recherche à l'ouverture de la
-//! fenêtre bascule sur un autre moteur si celui par défaut ne répond pas.
+//! Moteurs : Bing (par défaut), DuckDuckGo, Qwant, lus directement par PlayNow. Google Images
+//! n'est plus utilisable hors d'un navigateur (JavaScript et protection anti-robot) : il s'ouvre
+//! dans le navigateur et PlayNow récupère l'image copiée (voir l'interface). Le moteur choisi
+//! par l'utilisateur est respecté ; seule la première recherche, tant qu'aucun moteur n'a été
+//! choisi, bascule sur un autre si celui par défaut ne répond pas.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Engine {
-    #[default]
     Google,
+    #[default]
     Bing,
     DuckDuckGo,
     Qwant,
@@ -28,6 +30,14 @@ impl Engine {
         Engine::DuckDuckGo,
         Engine::Qwant,
     ];
+
+    /// Moteurs que PlayNow sait interroger lui-même (recherche automatique, bascule).
+    pub const AUTOMATIC: [Engine; 3] = [Engine::Bing, Engine::DuckDuckGo, Engine::Qwant];
+
+    /// Google s'utilise dans le navigateur de l'utilisateur.
+    pub fn in_browser(self) -> bool {
+        self == Engine::Google
+    }
 
     /// Adresse de la même recherche dans le navigateur (pour choisir l'image à la main).
     pub fn browser_url(self, text: &str) -> String {
@@ -124,125 +134,10 @@ pub fn encode(s: &str) -> String {
 
 // ---------------------------------------------------------------- Google
 
-fn google(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
-    let mut tbs = Vec::new();
-    if q.transparent {
-        tbs.push("ic:trans".to_string());
-    }
-    if let Some((w, h)) = q.size {
-        tbs.push(format!("isz:ex,iszw:{w},iszh:{h}"));
-    }
-    let mut url = format!(
-        "https://www.google.com/search?q={}&tbm=isch&hl=fr&safe=active&ijn={}&start={}",
-        encode(&q.text),
-        q.page,
-        q.page * 100
-    );
-    if !tbs.is_empty() {
-        url.push_str(&format!("&tbs={}", encode(&tbs.join(","))));
-    }
-    // Cookie de consentement : évite la page « Avant d'accéder à Google » en Europe.
-    let html = get_text(
-        agent,
-        &url,
-        Some("CONSENT=YES+cb.20210720-07-p0.fr+FX+410; SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmZyIAEaBgiA_LyaBg"),
-    )
-    .map_err(|e| format!("Google : {e}"))?;
-    let list = parse_google(&html);
-    if list.is_empty() && (html.contains("enablejs") || html.contains("/sorry/")) {
-        return Err(
-            "Google refuse les recherches faites hors d'un navigateur (JavaScript exigé ou \
-             vérification anti-robot)"
-                .into(),
-        );
-    }
-    if list.is_empty() {
-        return Err(
-            "Google : aucun résultat lisible (page de consentement ou format changé)".into(),
-        );
-    }
-    Ok(list)
-}
-
-/// Remplace les échappements `=`, `&`… et `\/` des données JavaScript de Google.
-fn js_unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                    Some(ch) => out.push(ch),
-                    None => {
-                        out.push_str("\\u");
-                        out.push_str(&hex);
-                    }
-                }
-            }
-            Some(other) => out.push(other),
-            None => {}
-        }
-    }
-    out
-}
-
-/// Les résultats de Google Images sont dans des tableaux JavaScript de la forme
-/// `["https://…/image.jpg",hauteur,largeur]` ; la miniature (`encrypted-tbn…gstatic.com`)
-/// précède l'image d'origine.
-pub fn parse_google(html: &str) -> Vec<WebImage> {
-    let mut out = Vec::new();
-    let mut last_thumb: Option<String> = None;
-    let mut rest = html;
-    while let Some(pos) = rest.find("[\"http") {
-        rest = &rest[pos + 2..];
-        // Fin de la chaîne (en ignorant les guillemets échappés).
-        let bytes = rest.as_bytes();
-        let mut end = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\\' => i += 2,
-                b'"' => {
-                    end = Some(i);
-                    break;
-                }
-                _ => i += 1,
-            }
-        }
-        let Some(end) = end else { break };
-        let url = js_unescape(&rest[..end]);
-        let tail = &rest[end + 1..];
-        // Doit être suivi de `,hauteur,largeur]`.
-        let Some(dims) = tail.strip_prefix(',') else {
-            continue;
-        };
-        let Some(close) = dims.find(']') else {
-            continue;
-        };
-        let nums: Vec<u32> = dims[..close]
-            .split(',')
-            .filter_map(|n| n.trim().parse().ok())
-            .collect();
-        if nums.len() != 2 {
-            continue;
-        }
-        let (h, w) = (nums[0], nums[1]);
-        if url.contains("gstatic.com/images?q=tbn") {
-            last_thumb = Some(url);
-        } else if !url.contains("google.") && !url.contains("gstatic.com") {
-            out.push(WebImage {
-                thumb: last_thumb.take().unwrap_or_else(|| url.clone()),
-                url,
-                size: Some((w, h)),
-            });
-        }
-    }
-    out
+/// Google Images exige un vrai navigateur : PlayNow ouvre la recherche dans le navigateur de
+/// l'utilisateur au lieu de lire la page.
+fn google(_agent: &ureq::Agent, _q: &WebQuery) -> Result<Vec<WebImage>, String> {
+    Err("Google Images s'utilise dans le navigateur".into())
 }
 
 // ---------------------------------------------------------------- Bing
@@ -463,21 +358,6 @@ pub fn parse_qwant(json: &str) -> Result<Vec<WebImage>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lecture_google() {
-        let html = r#"AF_initDataCallback({data:[null,[["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9Gc1",265,190],["https://cdn.exemple.com/deadlock-cover.jpg",1200,857],null],[["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9Gc2",183,275],["https://img.exemple.org/a.png?x=1&y=2",720,1280]],["https://www.google.com/logo.png",10,10]]});"#;
-        let r = parse_google(html);
-        assert_eq!(r.len(), 2);
-        assert_eq!(r[0].url, "https://cdn.exemple.com/deadlock-cover.jpg");
-        assert_eq!(r[0].size, Some((857, 1200)));
-        assert_eq!(
-            r[0].thumb,
-            "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9Gc1"
-        );
-        assert_eq!(r[1].url, "https://img.exemple.org/a.png?x=1&y=2");
-        assert_eq!(r[1].size, Some((1280, 720)));
-    }
 
     #[test]
     fn lecture_bing_qwant_ddg() {

@@ -399,6 +399,10 @@ pub fn apply(ctx: &egui::Context, color: ThemeColor, dark: bool, custom: Color32
     ctx.global_style_mut(|s| {
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        // Même hauteur que les boutons et listes déroulantes (6 + texte + 6) : un libellé posé
+        // à côté d'un champ ou d'une liste reste centré sur la même ligne.
+        s.spacing.interact_size.y = 28.0;
+        s.spacing.window_margin = egui::Margin::same(14);
     });
 }
 

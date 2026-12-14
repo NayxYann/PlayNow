@@ -29,12 +29,14 @@ Première version officielle de PlayNow : un lanceur de jeux simple pour Windows
 **Jaquettes et icônes**
 - Chaque jeu a une jaquette et son **icône officielle** : celle du launcher, celle extraite de l'exécutable du jeu, ou celle de Steam. Elle est affichée dans la liste et dans le coin des grandes jaquettes.
 - Fenêtre « Jaquette et icône » inspirée de Playnite : fichier, lien, retirer, recherche web, automatique.
-- Recherche d'images comme Playnite : `"Nom du jeu" cover`, Google, Bing, DuckDuckGo ou Qwant, images aux vraies proportions avec leur taille, résolution, transparent, « Charger plus ». Le moteur choisi est retenu et n'est plus remplacé automatiquement ; bouton « Ouvrir dans le navigateur » pour choisir l'image à la main.
+- Recherche d'images comme Playnite : `"Nom du jeu" cover`, Bing, DuckDuckGo ou Qwant directement dans PlayNow, images aux vraies proportions avec leur taille, résolution, transparent, « Charger plus ». Le moteur choisi est retenu et n'est plus remplacé automatiquement.
+- **Google Images** : la recherche s'ouvre dans ton navigateur (Google refuse les applications) ; clic droit sur une image → « Copier l'image » ou « Copier l'adresse de l'image », et elle apparaît aussitôt dans PlayNow, prête à être sélectionnée.
 - Jaquettes automatiques sans clé ni compte : launcher, cache du client Steam, images officielles Steam, puis recherche web au bon format.
 - Formats portrait, paysage et carré.
 
 **Confort**
-- Zone de notification (un clic affiche, un autre cache) avec les jeux récents.
+- Zone de notification (un clic affiche, un autre cache) avec les jeux récents. Au choix, le bouton fermer (×) réduit dans la zone de notification ou quitte PlayNow complètement.
+- Icône de l'application redessinée (même gabarit que DualVoice : carré arrondi aux couleurs du thème, symbole blanc), dans la fenêtre, la zone de notification, l'exécutable et l'installeur ; barre du haut et boutons réalignés.
 - Démarrage avec Windows ou la session, éventuellement caché.
 - Paramètres de l'application et Intégrations séparés, comme dans Playnite.
 - Thèmes clair, sombre ou système, et couleurs gris (par défaut), bleu, vert, rose ou personnalisée. L'icône de l'application suit le thème.
