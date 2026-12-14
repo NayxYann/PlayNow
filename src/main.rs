@@ -10,6 +10,7 @@ mod icon;
 #[allow(dead_code)] // toutes les icônes ne servent pas forcément
 mod icons;
 mod model;
+mod porofessor;
 mod runner;
 mod scan;
 mod textures;

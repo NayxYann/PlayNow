@@ -167,6 +167,31 @@ pub struct Settings {
 
     // --- Intégrations
     pub integrations: BTreeMap<Source, Integration>,
+    /// Porofessor avec les jeux Riot (Intégrations → Riot Games).
+    pub porofessor: PorofessorSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PorofessorSettings {
+    pub enabled: bool,
+    /// Emplacement choisi par l'utilisateur (exécutable, raccourci ou dossier) ; vide = automatique.
+    pub path: String,
+    /// Produits Riot avec lesquels le lancer (ex. « league_of_legends »).
+    pub products: Vec<String>,
+    /// Le fermer à la fin de la partie (version autonome seulement).
+    pub close_on_exit: bool,
+}
+
+impl Default for PorofessorSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            path: String::new(),
+            products: vec!["league_of_legends".into()],
+            close_on_exit: true,
+        }
+    }
 }
 
 /// Version actuelle du format des réglages.
@@ -195,6 +220,7 @@ impl Default for Settings {
             auto_covers: true,
             web_search: true,
             integrations,
+            porofessor: PorofessorSettings::default(),
         }
     }
 }

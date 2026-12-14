@@ -184,6 +184,8 @@ pub struct PlayNowApp {
     quitting: bool,
 
     picker: Option<Picker>,
+    /// Jeux relancés pendant leur compte à rebours : relancés dès la fin de la session.
+    pending_relaunch: HashSet<String>,
     /// Jeu dont on modifie les programmes associés.
     companions_for: Option<String>,
     companion_input: String,
@@ -235,6 +237,7 @@ impl PlayNowApp {
             hidden_for_game: false,
             quitting: false,
             picker: None,
+            pending_relaunch: HashSet::new(),
             companions_for: None,
             companion_input: String::new(),
             notice: None,
@@ -495,6 +498,10 @@ impl PlayNowApp {
                 message,
             } => {
                 let session = self.sessions.remove(&id);
+                if self.pending_relaunch.remove(&id) {
+                    self.apply(Action::Launch(id));
+                    return;
+                }
                 let name = self.name_of(&id);
                 let launcher = session.as_ref().map(|s| s.source.label()).unwrap_or("");
                 let played = session
@@ -519,6 +526,9 @@ impl PlayNowApp {
                             ),
                             KeepReason::NotRunning => String::new(),
                             KeepReason::UserChoice => format!("{launcher} reste ouvert."),
+                            KeepReason::OtherGame => format!(
+                                "{launcher} reste ouvert : un autre jeu {launcher} est lancé."
+                            ),
                         };
                         self.notify(
                             NoticeKind::Success,
@@ -624,18 +634,47 @@ impl PlayNowApp {
     fn apply(&mut self, action: Action) {
         match action {
             Action::Launch(id) => {
-                if self.sessions.contains_key(&id) {
+                if let Some(s) = self.sessions.get(&id) {
                     let name = self.name_of(&id);
-                    self.notify(NoticeKind::Info, format!("{name} est déjà lancé."));
+                    if matches!(s.phase, Phase::Ended | Phase::Closing) {
+                        // Partie finie, launcher sur le point de se fermer : on annule la
+                        // fermeture et on relance le jeu dès que la session se termine.
+                        s.control.keep_launcher.store(true, Ordering::Relaxed);
+                        self.pending_relaunch.insert(id);
+                        self.notify(NoticeKind::Info, format!("Relance de {name}…"));
+                    } else {
+                        self.notify(NoticeKind::Info, format!("{name} est déjà lancé."));
+                    }
                     return;
                 }
                 let Some(game) = self.game_mut(&id) else {
                     return;
                 };
                 game.last_played = Some(now_unix());
-                let game = game.clone();
+                let mut game = game.clone();
                 config::save_library(&self.games);
                 self.refresh_tray();
+
+                // Porofessor avec les jeux Riot choisis (ajouté pour cette partie seulement).
+                let poro = &self.settings.porofessor;
+                if game.source == Source::Riot
+                    && poro.enabled
+                    && poro.products.iter().any(|p| p == &riot_product(&game.id))
+                {
+                    match crate::porofessor::detect(&poro.path) {
+                        Some(found) => {
+                            let c = found.companion(poro.close_on_exit);
+                            if !game.companions.iter().any(|x| x.path == c.path) {
+                                game.companions.push(c);
+                            }
+                        }
+                        None => self.notify(
+                            NoticeKind::Error,
+                            "Porofessor est activé mais introuvable : indique son emplacement \
+                             dans Intégrations → Riot Games.",
+                        ),
+                    }
+                }
 
                 let integ = self.settings.integration(game.source);
                 let opts = RunOptions {
@@ -2033,6 +2072,10 @@ impl PlayNowApp {
                     };
                     hint(ui, &status);
                 });
+                if source == Source::Riot {
+                    self.porofessor_group(ui);
+                }
+                let integ = self.settings.integration_mut(source);
                 if source == Source::MultiMc {
                     let mut rescan = false;
                     let user_dir = integ.launcher_dir.trim().trim_matches('"').to_string();
@@ -2125,6 +2168,105 @@ impl PlayNowApp {
                 });
             }
         }
+    }
+
+    /// Réglages de Porofessor (page Riot Games).
+    fn porofessor_group(&mut self, ui: &mut egui::Ui) {
+        // Jeux Riot détectés (un par produit), League of Legends proposé par défaut.
+        let mut products: Vec<(String, String)> = Vec::new();
+        for g in self.games.iter().filter(|g| g.source == Source::Riot) {
+            let p = riot_product(&g.id);
+            if !products.iter().any(|(id, _)| *id == p) {
+                let name = g.name.split(" (").next().unwrap_or(&g.name).to_string();
+                products.push((p, name));
+            }
+        }
+        if !products.iter().any(|(id, _)| id == "league_of_legends") {
+            products.insert(0, ("league_of_legends".into(), "League of Legends".into()));
+        }
+        let poro = &mut self.settings.porofessor;
+        group(ui, "Porofessor", |ui| {
+            ui.horizontal(|ui| {
+                toggle(ui, &mut poro.enabled);
+                ui.label("Lancer Porofessor avec les jeux Riot");
+            });
+            hint(
+                ui,
+                "Porofessor démarre en même temps que le jeu (sauf s'il est déjà ouvert).",
+            );
+            ui.add_enabled_ui(poro.enabled, |ui| {
+                ui.add_space(6.0);
+                ui.label(fonts_label("Avec quels jeux ?"));
+                for (id, name) in &products {
+                    let mut on = poro.products.contains(id);
+                    if ui.checkbox(&mut on, name).changed() {
+                        if on {
+                            poro.products.push(id.clone());
+                        } else {
+                            poro.products.retain(|p| p != id);
+                        }
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.label(fonts_label("Emplacement"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut poro.path)
+                        .hint_text("laisser vide : détection automatique (autonome ou Overwolf)")
+                        .desired_width(f32::INFINITY),
+                );
+                if let Some(path) = ui
+                    .ctx()
+                    .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
+                    .filter(|p| p.exists())
+                {
+                    poro.path = path.to_string_lossy().to_string();
+                }
+                hint(
+                    ui,
+                    "Exécutable de Porofessor, son dossier, ou un raccourci (.lnk). \
+                     Tu peux aussi glisser le fichier dans la fenêtre.",
+                );
+                let found = crate::porofessor::detect(&poro.path);
+                match &found {
+                    Some(f) => ui.label(
+                        RichText::new(format!(
+                            "{}  Trouvé ({}) : {}",
+                            icons::CHECK,
+                            f.kind.label(),
+                            f.path.display()
+                        ))
+                        .size(12.5)
+                        .color(p().green),
+                    ),
+                    None => ui.label(
+                        RichText::new(format!(
+                            "{}  Porofessor introuvable : indique son emplacement.",
+                            icons::INFO
+                        ))
+                        .size(12.5)
+                        .color(p().orange),
+                    ),
+                };
+
+                ui.add_space(6.0);
+                let can_close = found.as_ref().is_none_or(|f| f.kind.can_close());
+                ui.add_enabled(
+                    can_close,
+                    egui::Checkbox::new(
+                        &mut poro.close_on_exit,
+                        "Fermer Porofessor à la fin de la partie",
+                    ),
+                );
+                if !can_close {
+                    hint(
+                        ui,
+                        "Impossible avec la version Overwolf ou un raccourci : fermer Overwolf \
+                         fermerait aussi ses autres applications. Porofessor reste ouvert.",
+                    );
+                }
+            });
+        });
     }
 
     /// Toutes les intégrations sur une page, avec un interrupteur chacune.
@@ -2537,6 +2679,15 @@ fn game_menu(ui: &mut egui::Ui, game: &Game, running: bool, actions: &mut Vec<Ac
 }
 
 // ---------------------------------------------------------------- textes
+
+/// Produit Riot d'un jeu : « riot:league_of_legends.live » → « league_of_legends ».
+fn riot_product(id: &str) -> String {
+    id.trim_start_matches("riot:")
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
 
 /// Couleurs de l'icône de l'application pour le thème actuel.
 fn icon_colors() -> (Color32, Color32) {

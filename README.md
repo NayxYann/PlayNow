@@ -37,6 +37,17 @@ Toutes les intégrations sont **incluses et activées par défaut**. On désacti
 - **Clic droit** : jouer ou arrêter le suivi, changer la jaquette, jaquette automatique, retirer la jaquette, programmes associés, ouvrir le dossier du jeu.
 - **Boutons d'affichage** (en haut) : grandes jaquettes, petites jaquettes, liste avec source, temps de jeu et dernière partie.
 
+### Porofessor (jeux Riot)
+
+Dans *Intégrations → Riot Games* : un interrupteur **« Lancer Porofessor avec les jeux Riot »** (désactivé par défaut) et une case par jeu Riot pour choisir avec lesquels il démarre (League of Legends coché par défaut).
+
+PlayNow trouve tout seul :
+- la **version autonome** (dossier d'installation habituel) ;
+- la **version Overwolf** (`OverwolfLauncher.exe -launchapp … -from-desktop`) ;
+- à défaut, un **raccourci** « Porofessor » sur le Bureau ou dans le menu Démarrer.
+
+On peut aussi indiquer l'emplacement : exécutable, dossier ou raccourci (à coller ou glisser-déposer). La page affiche ce qui a été trouvé. « Fermer Porofessor à la fin de la partie » ne fonctionne qu'avec la version autonome : fermer Overwolf fermerait aussi ses autres applications. Si Porofessor est activé mais introuvable, le jeu se lance quand même, avec un message.
+
 ### Programmes associés
 
 *Clic droit → Programmes associés…* : on ajoute un ou plusieurs programmes (chemin du `.exe`, ou glisser-déposer). Ils démarrent avec le jeu, sauf s'ils sont déjà ouverts. Si « Fermer à la fin » est coché, ils se ferment quand la partie se termine. Ils ne sont jamais pris pour le jeu lui-même, même s'ils sont dans son dossier.
@@ -54,6 +65,8 @@ Un bandeau en haut de la bibliothèque, et un badge sur la jaquette, indiquent l
 | En cours | point vert + temps de jeu en direct | Arrêter le suivi |
 | Fermeture du launcher | compte à rebours (20 s par défaut) + barre de progression | **Fermer maintenant** · Garder ouvert |
 | Fin | message dans la barre d'état (durée, launcher fermé ou non) | — |
+
+**Plusieurs jeux du même launcher** : PlayNow compte les jeux lancés ou en cours pour chaque launcher. Si tu lances un autre jeu Steam pendant le compte à rebours, la fermeture est annulée (« Steam reste ouvert : un autre jeu Steam est lancé »). Steam n'est fermé qu'à la fin du dernier jeu. Relancer le même jeu pendant son compte à rebours annule aussi la fermeture et relance le jeu.
 
 À la fin, la barre d'état dit toujours ce qui s'est passé pour le launcher : fermé, laissé ouvert (et pourquoi : réglage désactivé, déjà ouvert avant, bouton « Garder ouvert »), ou fermeture impossible.
 
@@ -81,7 +94,7 @@ Les trois boutons en haut à droite (📚 Bibliothèque, ⚙ Paramètres, 🧩 I
 **⚙ Paramètres** (l'application) :
 - *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, fermer la fenêtre pour la cacher.
 - *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
-- *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Gris par défaut, Bleu, Vert, Rose, Personnalisé). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Personnalisé* construit toute la palette à partir d'une seule couleur (pastilles prêtes à l'emploi + sélecteur libre), ajustée automatiquement pour que le texte reste lisible. On y règle aussi la taille et le format des jaquettes.
+- *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Gris en premier et par défaut, Bleu, Vert, Rose, Personnalisé). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Personnalisé* construit toute la palette à partir d'une seule couleur (pastilles prêtes à l'emploi + sélecteur libre), ajustée automatiquement pour que le texte reste lisible. On y règle aussi la taille et le format des jaquettes.
 - *Jaquettes* : recherche automatique, recherche web, re-télécharger.
 - *À propos* : version, dossier des données, journal.
 
@@ -143,6 +156,7 @@ src/
 ├── covers.rs      recherche (cache Steam, boutique Steam, DuckDuckGo, Bing) et cache des jaquettes
 ├── textures.rs    chargement des jaquettes en mémoire graphique
 ├── theme.rs       modes clair / sombre / système, palettes, couleur personnalisée
+├── porofessor.rs  détection et lancement de Porofessor (autonome, Overwolf, raccourci)
 ├── fonts.rs       polices embarquées (Inter + icônes Lucide, voir assets/fonts)
 ├── icons.rs       caractères des icônes Lucide
 ├── tray.rs        zone de notification (Windows : tray-icon, Linux : ksni)

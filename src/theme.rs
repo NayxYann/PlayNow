@@ -30,11 +30,11 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeColor {
+    #[default]
+    Gris,
     Bleu,
     Vert,
     Rose,
-    #[default]
-    Gris,
     /// Palette construite à partir de `Settings::custom_color`.
     /// (« Steam » : nom de ce thème dans la version 0.3, remplacé.)
     #[serde(alias = "Steam")]
@@ -42,11 +42,12 @@ pub enum ThemeColor {
 }
 
 impl ThemeColor {
+    /// Ordre d'affichage dans Apparence : le thème par défaut en premier.
     pub const ALL: [ThemeColor; 5] = [
+        ThemeColor::Gris,
         ThemeColor::Bleu,
         ThemeColor::Vert,
         ThemeColor::Rose,
-        ThemeColor::Gris,
         ThemeColor::Personnalise,
     ];
 

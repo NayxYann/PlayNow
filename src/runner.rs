@@ -17,6 +17,7 @@ use crate::config;
 use crate::model::{Game, LaunchMethod, Source};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -50,6 +51,45 @@ pub enum KeepReason {
     NotRunning,
     /// L'utilisateur a cliqué sur « Garder ouvert ».
     UserChoice,
+    /// Un autre jeu du même launcher est lancé ou en cours.
+    OtherGame,
+}
+
+/// Nombre de jeux lancés ou en cours, par launcher, toutes sessions confondues.
+/// Tant qu'il n'est pas à zéro, aucune session ne ferme ce launcher.
+static ACTIVE: Mutex<Vec<(Source, u32)>> = Mutex::new(Vec::new());
+
+/// Jeux du launcher `source` actuellement lancés ou en cours.
+pub fn active_games(source: Source) -> u32 {
+    ACTIVE
+        .lock()
+        .map(|a| a.iter().find(|(s, _)| *s == source).map_or(0, |(_, n)| *n))
+        .unwrap_or(0)
+}
+
+/// Compte un jeu comme « actif » de sa création à sa destruction (fin de partie).
+struct ActiveGuard(Source);
+
+impl ActiveGuard {
+    fn new(source: Source) -> Self {
+        if let Ok(mut a) = ACTIVE.lock() {
+            match a.iter_mut().find(|(s, _)| *s == source) {
+                Some((_, n)) => *n += 1,
+                None => a.push((source, 1)),
+            }
+        }
+        Self(source)
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut a) = ACTIVE.lock()
+            && let Some((_, n)) = a.iter_mut().find(|(s, _)| *s == self.0)
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +163,10 @@ pub fn launch(
             });
         };
         let stopped = || control.stop.load(Ordering::Relaxed);
+
+        // Ce jeu compte comme actif jusqu'à sa fermeture : pendant ce temps, aucune autre
+        // session ne fermera son launcher.
+        let active = ActiveGuard::new(game.source);
 
         let mut sys = match System::new() {
             Ok(sys) => sys,
@@ -232,6 +276,7 @@ pub fn launch(
             .saturating_sub(POLL * GONE_POLLS)
             .as_secs();
         log(format!("jeu fermé après {seconds} s de jeu"));
+        drop(active);
         send(RunEvent::Ended {
             id: id.clone(),
             seconds,
@@ -249,6 +294,10 @@ pub fn launch(
         if opts.only_if_started_by_us && launcher_was_running {
             return finish(Outcome::LauncherKept(KeepReason::AlreadyOpen), None);
         }
+        let other_game = || active_games(game.source) > 0;
+        if other_game() {
+            return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
+        }
         refresh(&mut sys);
         if !launcher_running(&sys, game.source) {
             return finish(Outcome::LauncherKept(KeepReason::NotRunning), None);
@@ -260,8 +309,12 @@ pub fn launch(
         let keep = || control.keep_launcher.load(Ordering::Relaxed) || stopped();
         let now = || control.close_now.load(Ordering::Relaxed);
         sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &|| {
-            keep() || now()
+            keep() || now() || other_game()
         });
+        // Un autre jeu du même launcher a été lancé pendant le compte à rebours.
+        if other_game() {
+            return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
+        }
         if keep() {
             return finish(Outcome::LauncherKept(KeepReason::UserChoice), None);
         }
@@ -281,10 +334,23 @@ fn start_companions(game: &Game, sys: &System) -> Vec<String> {
         let Some(name) = c.path.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
-        let running = sys
-            .processes()
-            .values()
-            .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case(&name));
+        let lower = name.to_lowercase();
+        // Raccourci Windows (.lnk / .url) : ouvert par le système, on ne peut ni vérifier
+        // s'il tourne déjà ni le fermer.
+        if lower.ends_with(".lnk") || lower.ends_with(".url") {
+            match open::that_detached(&c.path) {
+                Ok(()) => config::log(format!("[{}] {name} ouvert", game.name)),
+                Err(e) => config::log(format!("[{}] impossible d'ouvrir {name} : {e}", game.name)),
+            }
+            continue;
+        }
+        // Le lanceur Overwolf gère lui-même une application déjà ouverte.
+        let is_overwolf = lower == "overwolflauncher.exe";
+        let running = !is_overwolf
+            && sys
+                .processes()
+                .values()
+                .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case(&name));
         if running {
             config::log(format!("[{}] {name} déjà ouvert", game.name));
             continue;
@@ -298,7 +364,7 @@ fn start_companions(game: &Game, sys: &System) -> Vec<String> {
             Ok(mut child) => {
                 config::log(format!("[{}] {name} lancé", game.name));
                 std::thread::spawn(move || child.wait());
-                if c.close_on_exit {
+                if c.close_on_exit && !is_overwolf {
                     to_close.push(name);
                 }
             }
@@ -681,6 +747,58 @@ mod tests {
         let mut steam = std::process::Command::new(&bin).arg("300").spawn().unwrap();
         assert!(close_launcher(Source::Steam));
         assert!(steam.wait().map(|s| !s.success()).unwrap_or(false));
+    }
+
+    /// Un autre jeu du même launcher lancé pendant le compte à rebours annule la fermeture.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn autre_jeu_pendant_le_compte_a_rebours() {
+        let mut launcher = faux_launcher();
+        let opts = || RunOptions {
+            close_launcher: true,
+            close_delay_secs: 20,
+            only_if_started_by_us: false,
+        };
+        let (tx_a, rx_a) = std::sync::mpsc::channel();
+        launch(
+            faux_jeu("premier", 3),
+            opts(),
+            Arc::new(Control::default()),
+            tx_a,
+            eframe::egui::Context::default(),
+        );
+        let mut fin_a = String::new();
+        let mut rx_b = None;
+        for e in rx_a.iter() {
+            if matches!(e, RunEvent::Closing { .. }) {
+                // Pendant le compte à rebours, on lance un deuxième jeu du même launcher.
+                let (tx_b, r) = std::sync::mpsc::channel();
+                launch(
+                    faux_jeu("second", 6),
+                    opts(),
+                    Arc::new(Control::default()),
+                    tx_b,
+                    eframe::egui::Context::default(),
+                );
+                rx_b = Some(r);
+            }
+            fin_a = format!("{e:?}");
+        }
+        assert!(fin_a.contains("OtherGame"), "{fin_a}");
+        assert!(
+            launcher.try_wait().unwrap().is_none(),
+            "le launcher doit rester ouvert"
+        );
+        // Quand le deuxième jeu se termine, c'est lui qui ferme le launcher.
+        let fin_b = rx_b
+            .unwrap()
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .last()
+            .unwrap();
+        assert!(fin_b.contains("LauncherClosed"), "{fin_b}");
+        assert!(launcher.wait().map(|s| !s.success()).unwrap_or(false));
     }
 
     /// « Fermer maintenant » n'attend pas la fin d'un long compte à rebours.
