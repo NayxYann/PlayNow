@@ -33,10 +33,10 @@ fn candidate_roots() -> Vec<PathBuf> {
     {
         use winreg::RegKey;
         use winreg::enums::HKEY_CURRENT_USER;
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam") {
-            if let Ok(p) = key.get_value::<String, _>("SteamPath") {
-                roots.push(PathBuf::from(p));
-            }
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam")
+            && let Ok(p) = key.get_value::<String, _>("SteamPath")
+        {
+            roots.push(PathBuf::from(p));
         }
         roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
         roots.push(PathBuf::from(r"C:\Program Files\Steam"));
