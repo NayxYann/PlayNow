@@ -1940,12 +1940,13 @@ impl PlayNowApp {
                                     );
                                     let enter = r.lost_focus()
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    let ok = ui
-                                        .add_enabled_ui(!ed.link[i].trim().is_empty(), |ui| {
-                                            ui.add_sized([38.0, 28.0], egui::Button::new(icons::CHECK))
-                                        })
-                                        .inner
-                                        .on_hover_text("Utiliser ce lien");
+                                    let ok = filled_icon_button(
+                                        ui,
+                                        icons::CHECK,
+                                        vec2(38.0, 28.0),
+                                        !ed.link[i].trim().is_empty(),
+                                    )
+                                    .on_hover_text("Utiliser ce lien");
                                     if (ok.clicked() || enter) && !ed.link[i].trim().is_empty() {
                                         todo.push((kind, MediaAction::Link));
                                     }
@@ -3403,6 +3404,30 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, colo
         galley.size() / 2.0
     };
     painter.galley((center - offset).round(), galley, color);
+}
+
+/// Bouton plein (fond de bouton) avec une seule icône, centrée sur son dessin.
+fn filled_icon_button(ui: &mut egui::Ui, icon: &str, size: Vec2, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let fill = if enabled && resp.hovered() {
+        p().button_hover
+    } else {
+        p().button
+    };
+    let radius = CornerRadius::same(p().radius.min(8));
+    ui.painter().rect_filled(rect, radius, fill);
+    let color = if enabled { p().text } else { p().muted };
+    paint_icon(ui.painter(), rect.center(), icon, 15.0, color);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, selected: bool, tip: &str) -> egui::Response {
