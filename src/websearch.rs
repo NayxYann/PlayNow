@@ -146,13 +146,61 @@ fn bing(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
     if !filters.is_empty() {
         url.push_str(&format!("&qft={}", encode(&filters.join(""))));
     }
-    let html = get_text(agent, &url, Some("SRCHHPGUSR=ADLT=MODERATE"))
-        .map_err(|e| format!("Bing : {e}"))?;
-    let list = parse_bing(&html);
-    if list.is_empty() {
-        return Err("Bing : aucun résultat".into());
+    // Bing renvoie parfois une grille sans rapport avec la recherche (images à la mode,
+    // calendriers…). On le détecte (les adresses des images ne contiennent alors aucun mot
+    // de la recherche) et on redemande, jusqu'à trois fois ; on garde la meilleure réponse.
+    let words = query_words(&q.text);
+    let mut best: Option<(f32, Vec<WebImage>)> = None;
+    let mut last_err = None;
+    for _ in 0..3 {
+        match get_text(agent, &url, Some("SRCHHPGUSR=ADLT=MODERATE")) {
+            Ok(html) => {
+                let list = parse_bing(&html);
+                let score = relevance(&list, &words);
+                if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                    best = Some((score, list));
+                }
+                if score >= 0.3 {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(format!("Bing : {e}")),
+        }
     }
-    Ok(list)
+    match best {
+        Some((_, list)) if !list.is_empty() => Ok(list),
+        _ => Err(last_err.unwrap_or_else(|| "Bing : aucun résultat".into())),
+    }
+}
+
+/// Mots significatifs d'une recherche (sans guillemets ni « cover », « icon »…).
+pub fn query_words(text: &str) -> Vec<String> {
+    const IGNORED: [&str; 8] = ["cover", "icon", "game", "jeu", "logo", "the", "and", "les"];
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !IGNORED.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Part des résultats dont l'adresse contient un mot de la recherche (1.0 si la recherche
+/// n'a pas de mot exploitable).
+pub fn relevance(list: &[WebImage], words: &[String]) -> f32 {
+    if list.is_empty() {
+        return 0.0;
+    }
+    if words.is_empty() {
+        return 1.0;
+    }
+    let joined = words.concat();
+    let hits = list
+        .iter()
+        .filter(|i| {
+            let url = i.url.to_lowercase();
+            url.contains(&joined) || words.iter().any(|w| url.contains(w.as_str()))
+        })
+        .count();
+    hits as f32 / list.len() as f32
 }
 
 fn html_unescape(s: &str) -> String {
@@ -253,25 +301,53 @@ mod tests {
             .user_agent(crate::covers::USER_AGENT)
             .build()
             .into();
-        for text in [
+        let queries = [
             "league of legends",
             "\"League of Legends\" cover",
+            "\"League of Legends\" icon",
             "\"Hades\" icon",
-        ] {
-            let q = WebQuery {
-                text: text.into(),
-                engine: Engine::Bing,
-                page: 0,
-                transparent: false,
-                size: None,
-            };
-            let list = search(&agent, &q).unwrap_or_default();
-            println!("{text} : {} images", list.len());
-            for i in list.iter().take(8) {
-                println!("   {:?} {}", i.size, i.url);
+            "\"Baldur's Gate 3\" cover",
+        ];
+        for round in 0..3 {
+            for text in queries {
+                let q = WebQuery {
+                    text: text.into(),
+                    engine: Engine::Bing,
+                    page: 0,
+                    transparent: false,
+                    size: None,
+                };
+                let list = search(&agent, &q).expect("Bing");
+                let score = relevance(&list, &query_words(text));
+                println!(
+                    "[{round}] {text} : {} images, pertinence {score:.2}",
+                    list.len()
+                );
+                for i in list.iter().take(4) {
+                    println!("   {:?} {}", i.size, i.url);
+                }
+                assert!(score >= 0.3, "résultats sans rapport pour {text}");
             }
-            assert!(list.len() >= 10 || text.contains('"'));
         }
+    }
+
+    #[test]
+    fn pertinence() {
+        let w = query_words("\"League of Legends\" cover");
+        assert_eq!(w, ["league", "legends"]);
+        let img = |u: &str| WebImage {
+            url: u.into(),
+            thumb: u.into(),
+            size: None,
+        };
+        let bons = [
+            img("https://a.fr/league-of-legends.jpg"),
+            img("https://b.fr/x.jpg"),
+        ];
+        assert_eq!(relevance(&bons, &w), 0.5);
+        let calendriers = [img("https://c.fr/calendrier-2027.jpg")];
+        assert_eq!(relevance(&calendriers, &w), 0.0);
+        assert_eq!(query_words("\"Baldur's Gate 3\" icon"), ["baldur", "gate"]);
     }
 
     #[test]
