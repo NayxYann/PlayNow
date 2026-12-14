@@ -88,7 +88,12 @@ fn main() -> eframe::Result {
     let settings = config::load_settings();
     let start_hidden = autostarted && settings.start_minimized && settings.tray_enabled;
 
-    // Icône de la fenêtre (et de la barre des tâches) : le bleu de DualVoice.
+    // Icône de la fenêtre (et de la barre des tâches) aux couleurs du thème, comme DualVoice.
+    let icon_bg = theme::icon_color(
+        settings.theme_color,
+        settings.theme_mode,
+        settings.custom_color32(),
+    );
     let size = 64;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -98,7 +103,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_visible(!start_hidden)
             .with_icon(Arc::new(egui::IconData {
-                rgba: icon::rgba(size, icon::BRAND, egui::Color32::WHITE),
+                rgba: icon::rgba(size, icon_bg, egui::Color32::WHITE),
                 width: size,
                 height: size,
             })),

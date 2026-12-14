@@ -34,10 +34,10 @@ Première version officielle de PlayNow : un lanceur de jeux simple pour Windows
 
 **Confort**
 - Zone de notification (un clic affiche, un autre cache) avec les jeux récents. Au choix, le bouton fermer (×) réduit dans la zone de notification ou quitte PlayNow complètement.
-- Icône de l'application redessinée (même gabarit que DualVoice : carré arrondi du même bleu, symbole blanc), partout : fenêtre, barre des tâches, zone de notification, exécutable et installeur ; barre du haut et boutons réalignés.
+- Icône de l'application redessinée (même gabarit que DualVoice : carré arrondi, symbole blanc) : bleu de DualVoice pour l'exécutable et l'installeur, couleur du thème dans la fenêtre, la barre des tâches et la zone de notification ; barre du haut et boutons réalignés.
 - Démarrage avec Windows ou la session, éventuellement caché.
 - Paramètres de l'application et Intégrations séparés, comme dans Playnite.
-- Thèmes clair, sombre ou système, et couleurs gris (par défaut), bleu, vert, rose ou personnalisée.
+- Thèmes clair, sombre ou système, et couleurs gris (par défaut), bleu, vert, rose ou personnalisée. L'icône de l'application suit le thème.
 - Interface moderne et légère : police Inter, icônes Lucide.
 
 ### Bon à savoir

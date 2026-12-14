@@ -220,6 +220,8 @@ pub struct PlayNowApp {
     unpin_at: Option<Instant>,
     /// Thème appliqué (couleur, sombre ?), pour suivre le thème du système.
     applied_theme: Option<(ThemeColor, bool, Color32)>,
+    /// Couleur de l'icône appliquée à la fenêtre et à la zone de notification.
+    applied_icon: Option<Color32>,
     /// La fenêtre a été cachée/réduite par PlayNow au lancement d'un jeu.
     hidden_for_game: bool,
     quitting: bool,
@@ -284,6 +286,7 @@ impl PlayNowApp {
             unpin_at: None,
             window_minimized: false,
             applied_theme: None,
+            applied_icon: None,
             hidden_for_game: false,
             quitting: false,
             media: None,
@@ -308,7 +311,7 @@ impl PlayNowApp {
                 app.tray_tx.clone(),
                 app.ctx.clone(),
                 &app.recent_games(),
-                icon_colors(),
+                icon_colors(&app.settings),
             );
         }
         // Pas d'icône dans la zone de notification : on ne reste jamais invisible.
@@ -876,7 +879,7 @@ impl PlayNowApp {
                     self.tray_tx.clone(),
                     self.ctx.clone(),
                     &self.recent_games(),
-                    icon_colors(),
+                    icon_colors(&self.settings),
                 );
                 if self.tray.is_none() {
                     self.notify(
@@ -944,7 +947,7 @@ impl PlayNowApp {
             let (r, logo) = ui.allocate_exact_size(vec2(132.0, BAR_H), Sense::click());
             let icon_rect =
                 Rect::from_center_size(Pos2::new(r.left() + 14.0, r.center().y), vec2(28.0, 28.0));
-            let accent = crate::icon::BRAND;
+            let accent = icon_colors(&self.settings).0;
             if self.logo.as_ref().is_none_or(|(c, _)| *c != accent) {
                 let size = 64;
                 let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -2867,8 +2870,12 @@ impl eframe::App for PlayNowApp {
         if self.applied_theme != Some(wanted) {
             theme::apply(ctx, wanted.0, wanted.1, wanted.2);
             self.applied_theme = Some(wanted);
-            // L'icône de la fenêtre et celle de la zone de notification suivent le thème.
-            let (bg, fg) = icon_colors();
+        }
+        // L'icône de la fenêtre, de la barre des tâches et de la zone de notification suit
+        // le thème.
+        let (bg, fg) = icon_colors(&self.settings);
+        if self.applied_icon != Some(bg) {
+            self.applied_icon = Some(bg);
             let size = 64;
             ctx.send_viewport_cmd(ViewportCommand::Icon(Some(Arc::new(egui::IconData {
                 rgba: crate::icon::rgba(size, bg, fg),
@@ -3061,8 +3068,16 @@ fn media_key(id: &str, kind: MediaKind) -> String {
 }
 
 /// Couleurs de l'icône de l'application pour le thème actuel.
-fn icon_colors() -> (Color32, Color32) {
-    (crate::icon::BRAND, Color32::WHITE)
+/// Couleurs de l'icône de l'application : l'accent du thème, symbole blanc (comme DualVoice).
+fn icon_colors(settings: &Settings) -> (Color32, Color32) {
+    (
+        theme::icon_color(
+            settings.theme_color,
+            settings.theme_mode,
+            settings.custom_color32(),
+        ),
+        Color32::WHITE,
+    )
 }
 
 fn phase_color(phase: Phase) -> Color32 {

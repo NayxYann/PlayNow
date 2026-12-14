@@ -95,6 +95,13 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Couleur de l'icône de l'application (fenêtre, barre des tâches, zone de notification,
+/// logo) : l'accent du thème, calculé comme DualVoice (mode « Système » = palette sombre),
+/// pour que les deux applications aient la même icône avec le même thème.
+pub fn icon_color(color: ThemeColor, mode: ThemeMode, custom: Color32) -> Color32 {
+    palette(color, mode != ThemeMode::Clair, custom).accent
+}
+
 pub fn palette(color: ThemeColor, dark: bool, custom: Color32) -> Palette {
     // Couleurs d'état communes.
     let (green, orange, red) = if dark {
