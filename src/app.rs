@@ -359,6 +359,7 @@ impl PlayNowApp {
             steam_appid: game.steam_appid,
             format: self.settings.cover_format,
             web_search: self.settings.web_search,
+            steam_lookup: !matches!(game.source, Source::Riot | Source::MultiMc),
         }
     }
 
@@ -1298,7 +1299,7 @@ impl PlayNowApp {
     /// Vue en liste : une ligne par jeu, avec source, temps de jeu et dernière partie.
     fn list_view(&self, ui: &mut egui::Ui, list: &[usize], actions: &mut Vec<Action>) {
         let width = ui.available_width();
-        let row_h = 52.0;
+        let row_h = 38.0;
         // Colonnes (positions relatives au bord gauche).
         let col_source = (width * 0.48).max(260.0);
         let col_time = col_source + 150.0;
@@ -1310,7 +1311,7 @@ impl PlayNowApp {
         let hp = ui.painter();
         let hfont = FontId::proportional(12.0);
         hp.text(
-            head.left_center() + vec2(64.0, 0.0),
+            head.left_center() + vec2(52.0, 0.0),
             Align2::LEFT_CENTER,
             "NOM",
             hfont.clone(),
@@ -1348,15 +1349,25 @@ impl PlayNowApp {
             } else if i % 2 == 0 {
                 painter.rect_filled(rect, radius, p().section.gamma_multiply(0.35));
             }
-            // Mini-jaquette.
-            let thumb = Rect::from_min_size(rect.min + vec2(14.0, 6.0), vec2(27.0, 40.0));
+            // Icône carrée : centre de la jaquette, sinon initiales sur la couleur de la source.
+            let icon = Rect::from_center_size(
+                Pos2::new(rect.left() + 28.0, rect.center().y),
+                vec2(26.0, 26.0),
+            );
             match game.cover.as_ref().and_then(|c| textures.get(c).cloned()) {
-                Some(t) => paint_texture(ui, thumb, &t, 4),
+                Some(t) => paint_texture(ui, icon, &t, 6),
                 None => {
                     painter.rect_filled(
-                        thumb,
-                        CornerRadius::same(4),
-                        game.source.color().gamma_multiply(0.35),
+                        icon,
+                        CornerRadius::same(6),
+                        game.source.color().gamma_multiply(0.45),
+                    );
+                    painter.text(
+                        icon.center(),
+                        Align2::CENTER_CENTER,
+                        initials(&game.name),
+                        fonts::semibold(11.0),
+                        p().text,
                     );
                 }
             }
@@ -1367,11 +1378,11 @@ impl PlayNowApp {
                 width - 200.0
             };
             let mut job =
-                LayoutJob::simple_singleline(game.name.clone(), fonts::semibold(14.5), p().text);
+                LayoutJob::simple_singleline(game.name.clone(), fonts::semibold(13.5), p().text);
             job.wrap = TextWrapping::truncate_at_width(name_w);
             let galley = painter.layout_job(job);
             painter.galley(
-                Pos2::new(rect.left() + 64.0, mid - galley.size().y / 2.0),
+                Pos2::new(rect.left() + 52.0, mid - galley.size().y / 2.0),
                 galley,
                 p().text,
             );
@@ -1382,7 +1393,7 @@ impl PlayNowApp {
                     4.0,
                     game.source.color(),
                 );
-                let small = FontId::proportional(13.5);
+                let small = FontId::proportional(13.0);
                 painter.text(
                     Pos2::new(x + col_source + 14.0, mid),
                     Align2::LEFT_CENTER,
@@ -1390,10 +1401,11 @@ impl PlayNowApp {
                     small.clone(),
                     p().text,
                 );
-                let time = if game.playtime_secs > 0 {
-                    human_duration(game.playtime_secs)
-                } else {
-                    "—".into()
+                // Format court pour tenir dans la colonne.
+                let time = match game.playtime_secs {
+                    0 => "—".to_string(),
+                    1..60 => "< 1 min".to_string(),
+                    secs => human_duration(secs),
                 };
                 painter.text(
                     Pos2::new(x + col_time, mid),
@@ -1433,7 +1445,7 @@ impl PlayNowApp {
                     color,
                 );
             } else if resp.hovered() {
-                play_button(painter, right - vec2(14.0, 0.0), 14.0);
+                play_button(painter, right - vec2(12.0, 0.0), 12.0);
             }
             if resp.double_clicked()
                 || (resp.clicked()
@@ -2181,8 +2193,14 @@ impl PlayNowApp {
                 products.push((p, name));
             }
         }
-        if !products.iter().any(|(id, _)| id == "league_of_legends") {
-            products.insert(0, ("league_of_legends".into(), "League of Legends".into()));
+        // Les jeux compatibles avec Porofessor sont toujours proposés, même pas encore détectés.
+        for (id, name) in [
+            ("tft", "Teamfight Tactics"),
+            ("league_of_legends", "League of Legends"),
+        ] {
+            if !products.iter().any(|(p, _)| p == id) {
+                products.insert(0, (id.into(), name.into()));
+            }
         }
         let poro = &mut self.settings.porofessor;
         group(ui, "Porofessor", |ui| {
@@ -2192,7 +2210,8 @@ impl PlayNowApp {
             });
             hint(
                 ui,
-                "Porofessor démarre en même temps que le jeu (sauf s'il est déjà ouvert).",
+                "Porofessor démarre en même temps que le jeu (sauf s'il est déjà ouvert). \
+                 Il est compatible avec League of Legends et Teamfight Tactics.",
             );
             ui.add_enabled_ui(poro.enabled, |ui| {
                 ui.add_space(6.0);
@@ -2680,13 +2699,33 @@ fn game_menu(ui: &mut egui::Ui, game: &Game, running: bool, actions: &mut Vec<Ac
 
 // ---------------------------------------------------------------- textes
 
+/// Deux premières initiales d'un nom (« League of Legends » → « LL »).
+fn initials(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            !w.is_empty()
+                && !["of", "the", "de", "la", "le", "les"].contains(&w.to_lowercase().as_str())
+        })
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
 /// Produit Riot d'un jeu : « riot:league_of_legends.live » → « league_of_legends ».
+/// Teamfight Tactics est ramené à « tft », quel que soit le nom que lui donne le client Riot.
 fn riot_product(id: &str) -> String {
-    id.trim_start_matches("riot:")
+    let p = id
+        .trim_start_matches("riot:")
         .split('.')
         .next()
         .unwrap_or_default()
-        .to_string()
+        .to_string();
+    if p == "tft" || p.contains("teamfight") {
+        "tft".into()
+    } else {
+        p
+    }
 }
 
 /// Couleurs de l'icône de l'application pour le thème actuel.
@@ -3075,5 +3114,22 @@ mod tests {
         assert_eq!(clock(3725), "1:02:05");
         assert_eq!(human_duration(30), "moins d'une minute");
         assert_eq!(human_duration(3720), "1 h 02");
+    }
+}
+
+#[cfg(test)]
+mod riot_tests {
+    #[test]
+    fn produits_riot() {
+        assert_eq!(
+            super::riot_product("riot:league_of_legends.live"),
+            "league_of_legends"
+        );
+        assert_eq!(super::riot_product("riot:tft.live"), "tft");
+        assert_eq!(super::riot_product("riot:teamfight_tactics.pbe"), "tft");
+        assert_eq!(super::riot_product("riot:valorant.live"), "valorant");
+        assert_eq!(super::initials("League of Legends"), "LL");
+        assert_eq!(super::initials("ELDEN RING"), "ER");
+        assert_eq!(super::initials("Celeste"), "C");
     }
 }

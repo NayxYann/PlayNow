@@ -7,10 +7,12 @@
 //!    images. Les jeux récents (ex. *Far Far West*) ont des adresses avec un identifiant
 //!    unique : les anciennes adresses « devinées » ne marchent plus pour eux.
 //! 3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur
-//!    Steam ; on récupère alors leur jaquette officielle.
-//! 4. **Recherche d'images sur le web**, comme Playnite : « nom du jeu cover » sur DuckDuckGo
-//!    (puis Bing en secours), **sans filtre de format**. Les images qui ont déjà la bonne forme
-//!    passent en premier ; sinon la première image est utilisée et recadrée.
+//!    Steam ; on récupère alors leur jaquette officielle. Pas pour les jeux qui n'y sont jamais
+//!    (Riot, instances Minecraft) : on passe directement à la suite.
+//! 4. **Recherche d'images sur le web**, comme Playnite : « nom du jeu cover », **sans filtre de
+//!    format**, sur DuckDuckGo, puis Qwant, puis Bing (le premier moteur qui répond suffit).
+//!    Les images qui ont déjà la bonne forme passent en premier ; sinon l'image est recadrée.
+//! 5. **Wikipédia** en dernier recours : l'image principale de l'article du jeu.
 //!
 //! Tout le travail réseau se fait dans un thread dédié pour ne jamais figer l'interface.
 
@@ -44,6 +46,8 @@ pub struct SearchParams {
     pub steam_appid: Option<u32>,
     pub format: CoverFormat,
     pub web_search: bool,
+    /// Chercher le jeu dans la boutique Steam par son nom (inutile pour Riot, Minecraft…).
+    pub steam_lookup: bool,
 }
 
 pub enum CoverJob {
@@ -387,19 +391,35 @@ fn steam_app_candidates(
 /// Étape 1 : la page de recherche donne un jeton `vqd` ; étape 2 : `i.js` renvoie du JSON.
 fn ddg_candidates(agent: &ureq::Agent, query: &str) -> Result<Vec<Candidate>, String> {
     let q = encode(query);
-    let page = agent
-        .get(&format!(
-            "https://duckduckgo.com/?q={q}&iax=images&ia=images"
-        ))
-        .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
-        .call()
-        .map_err(|e| format!("DuckDuckGo : {e}"))?
-        .body_mut()
-        .with_config()
-        .limit(4 * 1024 * 1024)
-        .read_to_string()
-        .map_err(|e| format!("DuckDuckGo : {e}"))?;
-    let vqd = extract_vqd(&page).ok_or("DuckDuckGo : jeton de recherche introuvable")?;
+    // Le jeton est obtenu par un envoi de formulaire (méthode actuelle), sinon par la page.
+    let read = |r: Result<ureq::http::Response<ureq::Body>, ureq::Error>| -> Option<String> {
+        r.ok()?
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_string()
+            .ok()
+    };
+    let posted = read(
+        agent
+            .post("https://duckduckgo.com/")
+            .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+            .content_type("application/x-www-form-urlencoded")
+            .send(format!("q={q}")),
+    );
+    let vqd = posted.as_deref().and_then(extract_vqd).or_else(|| {
+        read(
+            agent
+                .get(&format!(
+                    "https://duckduckgo.com/?q={q}&iax=images&ia=images"
+                ))
+                .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+                .call(),
+        )
+        .as_deref()
+        .and_then(extract_vqd)
+    });
+    let vqd = vqd.ok_or("DuckDuckGo : jeton de recherche introuvable")?;
 
     #[derive(Deserialize)]
     struct Res {
@@ -452,6 +472,140 @@ pub fn extract_vqd(html: &str) -> Option<String> {
     let end = rest.find(end_chars).unwrap_or(rest.len());
     let v = &rest[..end];
     (!v.is_empty() && v.len() < 200).then(|| v.to_string())
+}
+
+/// Recherche d'images Qwant (API JSON publique, avec les dimensions de chaque image).
+fn qwant_candidates(agent: &ureq::Agent, query: &str) -> Result<Vec<Candidate>, String> {
+    #[derive(Deserialize)]
+    struct Res {
+        data: Option<Data>,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        result: Option<Inner>,
+    }
+    #[derive(Deserialize)]
+    struct Inner {
+        #[serde(default)]
+        items: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        media: Option<String>,
+        thumbnail: Option<String>,
+        width: Option<serde_json::Value>,
+        height: Option<serde_json::Value>,
+    }
+    let num = |v: &Option<serde_json::Value>| -> Option<u32> {
+        match v.as_ref()? {
+            serde_json::Value::Number(n) => n.as_u64().map(|n| n as u32),
+            serde_json::Value::String(s) => s.parse().ok(),
+            _ => None,
+        }
+    };
+    let url = format!(
+        "https://api.qwant.com/v3/search/images?q={}&count=50&locale=fr_FR&offset=0&device=desktop&safesearch=1",
+        encode(query)
+    );
+    let res: Res = agent
+        .get(&url)
+        .header("Accept-Language", "fr-FR,fr;q=0.9")
+        .call()
+        .map_err(|e| format!("Qwant : {e}"))?
+        .body_mut()
+        .read_json()
+        .map_err(|e| format!("Qwant : réponse illisible ({e})"))?;
+    let items = res
+        .data
+        .and_then(|d| d.result)
+        .map(|r| r.items)
+        .unwrap_or_default();
+    Ok(items
+        .into_iter()
+        .filter_map(|i| {
+            let media = i.media.filter(|m| m.starts_with("http"))?;
+            let size = num(&i.width).zip(num(&i.height));
+            let thumb = i
+                .thumbnail
+                .map(|t| {
+                    if t.starts_with("//") {
+                        format!("https:{t}")
+                    } else {
+                        t
+                    }
+                })
+                .unwrap_or_else(|| media.clone());
+            Some(Candidate {
+                url: media,
+                thumb,
+                origin: "Web",
+                size,
+                trusted: false,
+            })
+        })
+        .collect())
+}
+
+/// Image principale de l'article Wikipédia du jeu (dernier recours, toujours disponible).
+fn wikipedia_candidates(agent: &ureq::Agent, query: &str) -> Result<Vec<Candidate>, String> {
+    #[derive(Deserialize)]
+    struct Res {
+        query: Option<Query>,
+    }
+    #[derive(Deserialize)]
+    struct Query {
+        #[serde(default)]
+        pages: std::collections::HashMap<String, Page>,
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        index: Option<u32>,
+        original: Option<Img>,
+        thumbnail: Option<Img>,
+    }
+    #[derive(Deserialize)]
+    struct Img {
+        source: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    }
+    let mut out = Vec::new();
+    for lang in ["fr", "en"] {
+        let url = format!(
+            "https://{lang}.wikipedia.org/w/api.php?action=query&format=json&generator=search\
+             &gsrsearch={}&gsrlimit=3&prop=pageimages&piprop=original%7Cthumbnail&pithumbsize=300",
+            encode(&format!("{query} jeu vidéo"))
+        );
+        let Ok(mut resp) = agent.get(&url).call() else {
+            continue;
+        };
+        let Ok(res) = resp.body_mut().read_json::<Res>() else {
+            continue;
+        };
+        let mut pages: Vec<Page> = res
+            .query
+            .map(|q| q.pages.into_values().collect())
+            .unwrap_or_default();
+        pages.sort_by_key(|p| p.index.unwrap_or(99));
+        for p in pages {
+            if let Some(o) = p.original
+                && !o.source.to_lowercase().ends_with(".svg")
+                && !out.iter().any(|c: &Candidate| c.url == o.source)
+            {
+                out.push(Candidate {
+                    thumb: p.thumbnail.map(|t| t.source).unwrap_or(o.source.clone()),
+                    url: o.source,
+                    origin: "Wikipédia",
+                    size: o.width.zip(o.height),
+                    trusted: false,
+                });
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("Wikipédia : aucun résultat".into());
+    }
+    Ok(out)
 }
 
 /// Recherche d'images Bing (secours si DuckDuckGo ne répond pas).
@@ -538,10 +692,22 @@ fn web_candidates(
             Vec::new()
         }
     };
-    if list.is_empty() {
-        match bing_candidates(agent, &q) {
-            Ok(l) if !l.is_empty() => list = l,
-            Ok(_) => notes.push("Bing : aucun résultat".into()),
+    // Moteur suivant si le précédent n'a rien donné (ou presque).
+    type Engine = fn(&ureq::Agent, &str) -> Result<Vec<Candidate>, String>;
+    let others: [(&str, Engine); 2] = [("Qwant", qwant_candidates), ("Bing", bing_candidates)];
+    for (name, engine) in others {
+        if list.len() >= 5 {
+            break;
+        }
+        match engine(agent, &q) {
+            Ok(l) if !l.is_empty() => {
+                for c in l {
+                    if !list.iter().any(|x| x.url == c.url) {
+                        list.push(c);
+                    }
+                }
+            }
+            Ok(_) => notes.push(format!("{name} : aucun résultat")),
             Err(e) => notes.push(e),
         }
     }
@@ -581,7 +747,11 @@ fn candidates(agent: &ureq::Agent, p: &SearchParams, auto: bool) -> (Vec<Candida
     }
     // 3. Boutique Steam par nom (jeux Epic, GOG, Lutris…).
     let trusted_found = list.iter().any(|c| c.trusted);
-    if !query.is_empty() && p.format != CoverFormat::Carre && !(auto && trusted_found) {
+    if p.steam_lookup
+        && !query.is_empty()
+        && p.format != CoverFormat::Carre
+        && !(auto && trusted_found)
+    {
         match steam_store_lookup(agent, query, auto) {
             Ok(ids) => {
                 for id in ids.into_iter().filter(|id| Some(*id) != p.steam_appid) {
@@ -600,6 +770,19 @@ fn candidates(agent: &ureq::Agent, p: &SearchParams, auto: bool) -> (Vec<Candida
             &mut list,
             web_candidates(agent, query, p.format, &mut notes),
         );
+    }
+    // 5. Wikipédia, si rien d'autre n'a marché (ou en complément dans le sélecteur).
+    if p.web_search && !query.is_empty() && (!auto || list.is_empty()) {
+        match wikipedia_candidates(agent, query) {
+            Ok(more) => push(&mut list, more),
+            Err(e) => notes.push(e),
+        }
+    }
+    if list.is_empty() {
+        config::log(format!(
+            "aucune jaquette pour « {query} » : {}",
+            notes.join(" · ")
+        ));
     }
     (list, notes)
 }

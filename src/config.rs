@@ -188,14 +188,14 @@ impl Default for PorofessorSettings {
         Self {
             enabled: false,
             path: String::new(),
-            products: vec!["league_of_legends".into()],
+            products: vec!["league_of_legends".into(), "tft".into()],
             close_on_exit: true,
         }
     }
 }
 
 /// Version actuelle du format des réglages.
-const SETTINGS_VERSION: u32 = 3;
+const SETTINGS_VERSION: u32 = 4;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -320,6 +320,13 @@ fn migrate(s: &mut Settings) {
         }
         if s.theme_color == ThemeColor::Bleu {
             s.theme_color = ThemeColor::Gris;
+        }
+    }
+    if s.version < 4 {
+        // v0.6 : Porofessor fonctionne aussi avec Teamfight Tactics.
+        let p = &mut s.porofessor.products;
+        if p.iter().any(|x| x == "league_of_legends") && !p.iter().any(|x| x == "tft") {
+            p.push("tft".into());
         }
     }
     s.version = SETTINGS_VERSION;

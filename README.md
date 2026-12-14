@@ -35,11 +35,11 @@ Toutes les intégrations sont **incluses et activées par défaut**. On désacti
 
 - **Clic** sur une jaquette : lance le jeu. En liste, c'est un **double-clic** ou le bouton ▶ au survol.
 - **Clic droit** : jouer ou arrêter le suivi, changer la jaquette, jaquette automatique, retirer la jaquette, programmes associés, ouvrir le dossier du jeu.
-- **Boutons d'affichage** (en haut) : grandes jaquettes, petites jaquettes, liste avec source, temps de jeu et dernière partie.
+- **Boutons d'affichage** (en haut) : grandes jaquettes, petites jaquettes, ou liste compacte (petite icône carrée, source, temps de jeu, dernière partie).
 
 ### Porofessor (jeux Riot)
 
-Dans *Intégrations → Riot Games* : un interrupteur **« Lancer Porofessor avec les jeux Riot »** (désactivé par défaut) et une case par jeu Riot pour choisir avec lesquels il démarre (League of Legends coché par défaut).
+Dans *Intégrations → Riot Games* : un interrupteur **« Lancer Porofessor avec les jeux Riot »** (désactivé par défaut) et une case par jeu Riot pour choisir avec lesquels il démarre. **League of Legends et Teamfight Tactics** sont toujours proposés et cochés par défaut, car Porofessor est compatible avec les deux.
 
 PlayNow trouve tout seul :
 - la **version autonome** (dossier d'installation habituel) ;
@@ -80,8 +80,11 @@ Aucune clé ni compte n'est nécessaire. Ordre de recherche :
 
 1. **Jeu Steam, sur ton disque** : PlayNow reprend la jaquette que le client Steam a déjà téléchargée (`Steam/appcache/librarycache`).
 2. **Jeu Steam, en ligne** : l'API publique de la boutique donne l'adresse exacte des images. C'est indispensable pour les jeux récents (ex. *Far Far West*), dont les images ont une adresse unique : les anciennes adresses « devinées » ne fonctionnent plus pour eux.
-3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté.
-4. **Recherche d'images sur Internet, comme Playnite** : *« nom du jeu cover »* sur DuckDuckGo (Bing en secours), **sans filtre de format**. Les images qui ont déjà la bonne forme passent en premier, sinon l'image est recadrée. Ce comportement se désactive dans *Paramètres → Jaquettes*.
+3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté. Cette étape est **sautée pour les jeux Riot et les instances Minecraft**, qui ne sont pas sur Steam.
+4. **Recherche d'images sur Internet, comme Playnite** : *« nom du jeu cover »* (*« Minecraft cover »* pour une instance), **sans filtre de format**, sur DuckDuckGo, puis Qwant, puis Bing si les précédents ne donnent rien. Les images qui ont déjà la bonne forme passent en premier, sinon l'image est recadrée. Ce comportement se désactive dans *Paramètres → Jaquettes*.
+5. **Wikipédia** en dernier recours : l'image principale de l'article du jeu.
+
+Si aucune jaquette n'est trouvée, le journal indique la réponse de chaque source.
 
 Dans la fenêtre « Changer la jaquette », chaque vignette indique sa source et sa taille. Tu peux modifier la recherche, coller un lien ou un chemin, ou **glisser-déposer** une image. Une jaquette choisie à la main n'est jamais remplacée automatiquement. Les jaquettes introuvables sont notées dans le journal.
 
@@ -119,7 +122,10 @@ Le démarrage automatique crée `~/.config/autostart/playnow.desktop` sous Linux
 Les exécutables Windows et Linux sont compilés automatiquement par GitHub Actions :
 
 - à chaque push : onglet **Actions** → dernier build → *Artifacts* ;
-- à chaque tag `v*` (ex. `v0.2.0`) : une **Release** est publiée avec les archives.
+- à chaque version officielle (tag `v*`, ex. `v1.0.0`) : une **Release** est publiée sur la page [Releases](https://github.com/NayxYann/PlayNow/releases), avec l'archive Windows (`.zip`) et l'archive Linux (`.tar.gz`).
+
+**Windows** : décompresse `PlayNow-windows-x64.zip` et lance `playnow.exe`. Aucune installation n'est nécessaire.
+**Linux** : décompresse `PlayNow-linux-x64.tar.gz` et lance `./playnow`.
 
 ### Compiler soi-même
 

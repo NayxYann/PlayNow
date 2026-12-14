@@ -20,6 +20,7 @@ fn product_name(product: &str) -> String {
         "valorant" => "VALORANT".into(),
         "bacon" => "Legends of Runeterra".into(),
         "lion" => "2XKO".into(),
+        "tft" | "teamfight_tactics" => "Teamfight Tactics".into(),
         other => other
             .split('_')
             .map(|w| {
@@ -151,5 +152,6 @@ mod tests {
             _ => panic!("lancement inattendu"),
         }
         assert_eq!(product_name("new_game"), "New Game");
+        assert_eq!(product_name("tft"), "Teamfight Tactics");
     }
 }
