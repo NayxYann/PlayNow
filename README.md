@@ -2,15 +2,18 @@
 
 Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](https://github.com/JosefNemec/Playnite), mais réduit à l'essentiel :
 
-- **Une seule bibliothèque** pour tous tes jeux installés (Steam, Epic, GOG, Heroic, Lutris).
+- **Une seule bibliothèque** pour tous tes jeux installés : Steam, Epic, GOG, Riot Games, Heroic, Lutris et les instances Minecraft de MultiMC / Prism Launcher.
+- **Trois affichages**, comme dans l'explorateur de fichiers : grandes jaquettes, petites jaquettes, liste détaillée.
+- **Programmes associés** : lance un outil en même temps qu'un jeu (ex. Porofessor avec League of Legends) et ferme-le à la fin.
 - **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
 - **Le launcher se ferme tout seul** quand tu quittes le jeu, après un délai réglable.
 - **Jaquettes automatiques sans configuration** : jaquette du client Steam, image officielle de la boutique Steam, ou recherche d'images « nom du jeu cover » comme Playnite.
 - **Rangement par source**, temps de jeu, jeux récents.
 - **Zone de notification** (un clic affiche, un autre cache) et **démarrage avec le système**.
-- **Thèmes** : clair, sombre ou système × bleu, vert, rose, gris ou Steam.
+- **Thèmes** : clair, sombre ou système × gris (par défaut), bleu, vert, rose ou **personnalisé** (n'importe quelle couleur). L'icône de l'application et celle de la zone de notification prennent la couleur du thème.
+- **Interface moderne et légère** : police Inter et icônes Lucide embarquées (environ 150 Ko en tout).
 
-Écrit en Rust avec [egui](https://github.com/emilk/egui) : un seul exécutable, léger et rapide.
+Écrit en Rust avec [egui](https://github.com/emilk/egui) : un seul exécutable, léger et rapide. Polices : [Inter](https://rsms.me/inter/) (OFL) et [Lucide](https://lucide.dev) (ISC), voir `assets/fonts`.
 
 ## Launchers pris en charge
 
@@ -21,11 +24,22 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 | GOG | ✅ | via Heroic | exécutable du jeu, sans Galaxy | `GalaxyClient.exe` s'il s'est ouvert |
 | Heroic (Epic + GOG) | ✅ | ✅ (natif + Flatpak) | `heroic://launch?…` | processus `heroic` |
 | Lutris | — | ✅ (natif + Flatpak) | `lutris:rungameid/…` | processus `lutris` |
+| Riot Games | ✅ | — | `RiotClientServices.exe --launch-product=…` | client Riot |
+| Minecraft (MultiMC / Prism) | ✅ | ✅ (Prism natif + Flatpak, MultiMC) | `<launcher> -d <données> -l <instance>` | MultiMC / Prism |
+
+Toutes les intégrations sont **incluses et activées par défaut**. On désactive celles qu'on n'utilise pas dans *Intégrations → Vue d'ensemble*, avec un interrupteur par launcher.
+
+**Minecraft** : chaque instance de MultiMC ou de Prism Launcher devient un jeu. Prism installé normalement est trouvé tout seul. Sinon, comme dans Playnite, on indique le dossier du launcher dans *Intégrations → Minecraft* : on colle le chemin, ou on glisse le dossier dans la fenêtre. C'est indispensable pour MultiMC sous Windows, qui est portable. Les jaquettes des instances sont cherchées sous le nom « Minecraft ».
 
 ## Utilisation
 
-- **Clic** sur une jaquette : lance le jeu.
-- **Clic droit** : changer la jaquette, relancer la recherche automatique, retirer la jaquette, ouvrir le dossier du jeu, arrêter le suivi.
+- **Clic** sur une jaquette : lance le jeu. En liste, c'est un **double-clic** ou le bouton ▶ au survol.
+- **Clic droit** : jouer ou arrêter le suivi, changer la jaquette, jaquette automatique, retirer la jaquette, programmes associés, ouvrir le dossier du jeu.
+- **Boutons d'affichage** (en haut) : grandes jaquettes, petites jaquettes, liste avec source, temps de jeu et dernière partie.
+
+### Programmes associés
+
+*Clic droit → Programmes associés…* : on ajoute un ou plusieurs programmes (chemin du `.exe`, ou glisser-déposer). Ils démarrent avec le jeu, sauf s'ils sont déjà ouverts. Si « Fermer à la fin » est coché, ils se ferment quand la partie se termine. Ils ne sont jamais pris pour le jeu lui-même, même s'ils sont dans son dossier.
 - **Survol** : temps de jeu et date de la dernière partie.
 - **Barre latérale** : *Tous les jeux* (groupés par source), *Récents*, puis une entrée par source.
 - **Tri** : nom, dernière partie, temps de jeu.
@@ -38,7 +52,7 @@ Un bandeau en haut de la bibliothèque, et un badge sur la jaquette, indiquent l
 |---|---|---|
 | Lancement | « Lancement via Steam… en attente du jeu » + chrono (au-delà de 30 s : « mise à jour possible ») | Arrêter le suivi |
 | En cours | point vert + temps de jeu en direct | Arrêter le suivi |
-| Fermeture du launcher | compte à rebours + barre de progression | Garder le launcher ouvert |
+| Fermeture du launcher | compte à rebours (20 s par défaut) + barre de progression | **Fermer maintenant** · Garder ouvert |
 | Fin | message dans la barre d'état (durée, launcher fermé ou non) | — |
 
 À la fin, la barre d'état dit toujours ce qui s'est passé pour le launcher : fermé, laissé ouvert (et pourquoi : réglage désactivé, déjà ouvert avant, bouton « Garder ouvert »), ou fermeture impossible.
@@ -67,14 +81,14 @@ Les trois boutons en haut à droite (📚 Bibliothèque, ⚙ Paramètres, 🧩 I
 **⚙ Paramètres** (l'application) :
 - *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, fermer la fenêtre pour la cacher.
 - *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
-- *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Bleu, Vert, Rose, Gris, Steam). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Steam* reprend les couleurs du client Steam, dans l'esprit du thème Helium de Playnite. On y règle aussi la taille et le format des jaquettes.
+- *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Gris par défaut, Bleu, Vert, Rose, Personnalisé). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Personnalisé* construit toute la palette à partir d'une seule couleur (pastilles prêtes à l'emploi + sélecteur libre), ajustée automatiquement pour que le texte reste lisible. On y règle aussi la taille et le format des jaquettes.
 - *Jaquettes* : recherche automatique, recherche web, re-télécharger.
 - *À propos* : version, dossier des données, journal.
 
-**🧩 Intégrations** (un écran par launcher) :
+**🧩 Intégrations** (vue d'ensemble avec un interrupteur par launcher, puis un écran par launcher) :
 - importer ou non ses jeux ;
 - le fermer automatiquement après la partie (activé par défaut) ;
-- **délai avant fermeture en secondes**, 10 s par défaut, pour laisser la synchro cloud se terminer ;
+- **délai avant fermeture en secondes**, 20 s par défaut, pour laisser la synchro cloud se terminer ;
 - ne le fermer que s'il n'était pas déjà ouvert avant (désactivé par défaut).
 
 ### Zone de notification
@@ -128,11 +142,13 @@ src/
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
 ├── covers.rs      recherche (cache Steam, boutique Steam, DuckDuckGo, Bing) et cache des jaquettes
 ├── textures.rs    chargement des jaquettes en mémoire graphique
-├── theme.rs       modes clair / sombre / système et palettes de couleurs
+├── theme.rs       modes clair / sombre / système, palettes, couleur personnalisée
+├── fonts.rs       polices embarquées (Inter + icônes Lucide, voir assets/fonts)
+├── icons.rs       caractères des icônes Lucide
 ├── tray.rs        zone de notification (Windows : tray-icon, Linux : ksni)
 ├── autostart.rs   démarrage avec le système
 ├── icon.rs        icône de l'application, dessinée par le code
-└── scan/          un fichier par launcher (+ lecteur VDF de Valve)
+└── scan/          un fichier par launcher : steam, epic, gog, riot, heroic, lutris, multimc (+ lecteur VDF)
 ```
 
 Pour ajouter un launcher : un fichier dans `scan/` qui renvoie des `Game`, une entrée dans `Source`, et il apparaît automatiquement dans les Intégrations.
@@ -141,5 +157,5 @@ Pour ajouter un launcher : un fichier dans `scan/` qui renvoie des `Game`, une e
 
 ```bash
 cargo test                 # tests rapides
-cargo test -- --ignored --test-threads=1   # simule des parties et la fermeture de faux launchers (Linux, ~1 min 30)
+cargo test -- --ignored --test-threads=1   # simule des parties, faux launchers et programmes associés (Linux, ~2 min)
 ```

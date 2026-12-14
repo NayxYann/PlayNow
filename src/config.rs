@@ -88,6 +88,18 @@ impl GameStartAction {
     }
 }
 
+/// Affichage de la bibliothèque (boutons en haut, comme dans l'explorateur de fichiers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ViewMode {
+    /// Grandes jaquettes.
+    #[default]
+    Grille,
+    /// Petites jaquettes, plus de jeux à l'écran.
+    GrilleCompacte,
+    /// Liste détaillée (source, temps de jeu, dernière partie).
+    Liste,
+}
+
 /// Réglages d'une intégration (un launcher).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -100,6 +112,8 @@ pub struct Integration {
     pub close_delay_secs: u32,
     /// Ne fermer le launcher que s'il n'était pas déjà ouvert avant le lancement.
     pub only_if_started_by_us: bool,
+    /// Dossier du launcher choisi par l'utilisateur (MultiMC / Prism), vide = détection automatique.
+    pub launcher_dir: String,
 }
 
 impl Default for Integration {
@@ -107,8 +121,9 @@ impl Default for Integration {
         Self {
             enabled: true,
             close_launcher: true,
-            close_delay_secs: 10,
+            close_delay_secs: 20,
             only_if_started_by_us: false,
+            launcher_dir: String::new(),
         }
     }
 }
@@ -137,6 +152,9 @@ pub struct Settings {
     // --- Apparence
     pub theme_mode: ThemeMode,
     pub theme_color: ThemeColor,
+    /// Couleur du thème « Personnalisé » (RVB).
+    pub custom_color: [u8; 3],
+    pub view_mode: ViewMode,
     pub cover_format: CoverFormat,
     /// Largeur des cartes en points.
     pub card_width: f32,
@@ -152,7 +170,7 @@ pub struct Settings {
 }
 
 /// Version actuelle du format des réglages.
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -169,7 +187,9 @@ impl Default for Settings {
             on_game_start: GameStartAction::Reduire,
             restore_on_game_end: true,
             theme_mode: ThemeMode::Systeme,
-            theme_color: ThemeColor::Bleu,
+            theme_color: ThemeColor::Gris,
+            custom_color: [138, 99, 255],
+            view_mode: ViewMode::Grille,
             cover_format: CoverFormat::Portrait,
             card_width: 160.0,
             auto_covers: true,
@@ -180,6 +200,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn custom_color32(&self) -> eframe::egui::Color32 {
+        let [r, g, b] = self.custom_color;
+        eframe::egui::Color32::from_rgb(r, g, b)
+    }
+
     pub fn integration(&self, source: Source) -> Integration {
         self.integrations.get(&source).cloned().unwrap_or_default()
     }
@@ -258,6 +283,17 @@ fn migrate(s: &mut Settings) {
         for integ in s.integrations.values_mut() {
             integ.close_launcher = true;
             integ.only_if_started_by_us = false;
+        }
+    }
+    if s.version < 3 {
+        // v0.4 : délai par défaut passé de 10 à 20 s, thème gris par défaut.
+        for integ in s.integrations.values_mut() {
+            if integ.close_delay_secs == 10 {
+                integ.close_delay_secs = 20;
+            }
+        }
+        if s.theme_color == ThemeColor::Bleu {
+            s.theme_color = ThemeColor::Gris;
         }
     }
     s.version = SETTINGS_VERSION;

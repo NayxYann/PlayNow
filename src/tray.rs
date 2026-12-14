@@ -19,13 +19,16 @@ pub enum TrayCommand {
 /// Jeu proposé dans le menu : (identifiant, nom).
 pub type RecentGame = (String, String);
 
+/// Couleurs de l'icône : (fond, triangle), prises dans le thème.
+pub type IconColors = (eframe::egui::Color32, eframe::egui::Color32);
+
 pub use imp::Tray;
 
 // ------------------------------------------------------------------ Windows
 
 #[cfg(windows)]
 mod imp {
-    use super::{RecentGame, TrayCommand};
+    use super::{IconColors, RecentGame, TrayCommand};
     use std::sync::mpsc::Sender;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{
@@ -34,6 +37,11 @@ mod imp {
 
     pub struct Tray {
         icon: TrayIcon,
+    }
+
+    fn make_icon((bg, fg): IconColors) -> Option<Icon> {
+        let size = 32;
+        Icon::from_rgba(crate::icon::rgba(size, bg, fg), size, size).ok()
     }
 
     fn command_for(id: &str) -> TrayCommand {
@@ -78,9 +86,9 @@ mod imp {
             tx: Sender<TrayCommand>,
             ctx: eframe::egui::Context,
             recent: &[RecentGame],
+            colors: IconColors,
         ) -> Option<Self> {
-            let size = 32;
-            let icon = Icon::from_rgba(crate::icon::rgba(size), size, size).ok()?;
+            let icon = make_icon(colors)?;
 
             let (tx_menu, ctx_menu) = (tx.clone(), ctx.clone());
             MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
@@ -117,6 +125,13 @@ mod imp {
         pub fn set_recent(&mut self, recent: &[RecentGame]) {
             self.icon.set_menu(Some(Box::new(build_menu(recent))));
         }
+
+        /// Recolore l'icône quand le thème change.
+        pub fn set_colors(&mut self, colors: IconColors) {
+            if let Some(icon) = make_icon(colors) {
+                let _ = self.icon.set_icon(Some(icon));
+            }
+        }
     }
 }
 
@@ -124,7 +139,7 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{RecentGame, TrayCommand};
+    use super::{IconColors, RecentGame, TrayCommand};
     use ksni::blocking::{Handle, TrayMethods};
     use std::sync::mpsc::Sender;
 
@@ -132,6 +147,7 @@ mod imp {
         tx: Sender<TrayCommand>,
         ctx: eframe::egui::Context,
         recent: Vec<RecentGame>,
+        colors: IconColors,
     }
 
     impl Sni {
@@ -153,7 +169,7 @@ mod imp {
                 .iter()
                 .map(|&size| {
                     // ksni attend de l'ARGB (octets dans l'ordre A, R, G, B).
-                    let mut data = crate::icon::rgba(size);
+                    let mut data = crate::icon::rgba(size, self.colors.0, self.colors.1);
                     for px in data.as_chunks_mut::<4>().0 {
                         px.rotate_right(1);
                     }
@@ -216,11 +232,13 @@ mod imp {
             tx: Sender<TrayCommand>,
             ctx: eframe::egui::Context,
             recent: &[RecentGame],
+            colors: IconColors,
         ) -> Option<Self> {
             let sni = Sni {
                 tx,
                 ctx,
                 recent: recent.to_vec(),
+                colors,
             };
             match sni.spawn() {
                 Ok(handle) => Some(Self { handle }),
@@ -235,6 +253,11 @@ mod imp {
             let recent = recent.to_vec();
             self.handle.update(move |t| t.recent = recent);
         }
+
+        /// Recolore l'icône quand le thème change.
+        pub fn set_colors(&mut self, colors: IconColors) {
+            self.handle.update(move |t| t.colors = colors);
+        }
     }
 
     impl Drop for Tray {
@@ -248,7 +271,7 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
-    use super::{RecentGame, TrayCommand};
+    use super::{IconColors, RecentGame, TrayCommand};
     use std::sync::mpsc::Sender;
 
     pub struct Tray;
@@ -258,9 +281,11 @@ mod imp {
             _: Sender<TrayCommand>,
             _: eframe::egui::Context,
             _: &[RecentGame],
+            _: IconColors,
         ) -> Option<Self> {
             None
         }
         pub fn set_recent(&mut self, _: &[RecentGame]) {}
+        pub fn set_colors(&mut self, _: IconColors) {}
     }
 }

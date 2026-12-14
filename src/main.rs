@@ -5,7 +5,10 @@ mod app;
 mod autostart;
 mod config;
 mod covers;
+mod fonts;
 mod icon;
+#[allow(dead_code)] // toutes les icônes ne servent pas forcément
+mod icons;
 mod model;
 mod runner;
 mod scan;
@@ -21,7 +24,10 @@ fn main() -> eframe::Result {
 
     // `playnow --scan` : affiche les jeux détectés dans le terminal (diagnostic).
     if args.iter().any(|a| a == "--scan") {
-        for g in scan::scan_all(|_| true) {
+        let settings = config::load_settings();
+        let mc = settings.integration(model::Source::MultiMc).launcher_dir;
+        let mc = (!mc.trim().is_empty()).then(|| std::path::PathBuf::from(mc.trim()));
+        for g in scan::scan_all(|_| true, mc) {
             println!(
                 "[{:<10}] {:<45} {}",
                 g.source.label(),
@@ -40,6 +46,11 @@ fn main() -> eframe::Result {
         && settings.start_minimized
         && settings.tray_enabled;
 
+    // Icône de la fenêtre aux couleurs du thème (le mode « Système » est supposé sombre
+    // ici ; l'icône est recolorée dès que la fenêtre connaît le vrai thème).
+    let dark = settings.theme_mode != theme::ThemeMode::Clair;
+    let pal = theme::palette(settings.theme_color, dark, settings.custom_color32());
+    let (accent, on_accent) = (pal.accent, pal.on_accent);
     let size = 64;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -49,7 +60,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760.0, 480.0])
             .with_visible(!start_hidden)
             .with_icon(Arc::new(egui::IconData {
-                rgba: icon::rgba(size),
+                rgba: icon::rgba(size, accent, on_accent),
                 width: size,
                 height: size,
             })),

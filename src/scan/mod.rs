@@ -8,8 +8,12 @@ mod epic;
 #[cfg(windows)]
 mod gog;
 mod heroic;
+pub mod multimc;
+// Riot n'existe que sous Windows ; compilé partout pour ses tests.
 #[cfg(not(windows))]
 mod lutris;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod riot;
 mod steam;
 
 use crate::model::{Game, Source};
@@ -32,7 +36,8 @@ pub fn steam_roots() -> Vec<PathBuf> {
 }
 
 /// Parcourt les launchers activés et disponibles sur ce système.
-pub fn scan_all(enabled: impl Fn(Source) -> bool) -> Vec<Game> {
+/// `minecraft_dir` : dossier de MultiMC / Prism indiqué par l'utilisateur (facultatif).
+pub fn scan_all(enabled: impl Fn(Source) -> bool, minecraft_dir: Option<PathBuf>) -> Vec<Game> {
     let mut games = Vec::new();
     if enabled(Source::Steam) {
         games.extend(steam::scan());
@@ -45,6 +50,9 @@ pub fn scan_all(enabled: impl Fn(Source) -> bool) -> Vec<Game> {
         if enabled(Source::Gog) {
             games.extend(gog::scan());
         }
+        if enabled(Source::Riot) {
+            games.extend(riot::scan());
+        }
     }
     if enabled(Source::Heroic) {
         games.extend(heroic::scan());
@@ -52,6 +60,9 @@ pub fn scan_all(enabled: impl Fn(Source) -> bool) -> Vec<Game> {
     #[cfg(not(windows))]
     if enabled(Source::Lutris) {
         games.extend(lutris::scan());
+    }
+    if enabled(Source::MultiMc) {
+        games.extend(multimc::scan(minecraft_dir.as_deref()));
     }
 
     games.sort_by_key(|g| g.name.to_lowercase());
@@ -69,6 +80,7 @@ pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
                 g.cover_custom = prev.cover_custom;
                 g.last_played = prev.last_played;
                 g.playtime_secs = prev.playtime_secs;
+                g.companions = prev.companions.clone();
             }
             g
         })

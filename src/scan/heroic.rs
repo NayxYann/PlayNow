@@ -33,6 +33,7 @@ fn make_game(app: &str, runner: &str, title: String, install: Option<PathBuf>) -
         cover_custom: false,
         last_played: None,
         playtime_secs: 0,
+        companions: Vec::new(),
     }
 }
 

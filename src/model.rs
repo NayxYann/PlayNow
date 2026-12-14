@@ -12,22 +12,28 @@ pub enum Source {
     Gog,
     Heroic,
     Lutris,
+    Riot,
+    /// Instances Minecraft de MultiMC ou de Prism Launcher.
+    MultiMc,
 }
 
 impl Source {
-    pub const ALL: [Source; 5] = [
+    pub const ALL: [Source; 7] = [
         Source::Steam,
         Source::Epic,
         Source::Gog,
+        Source::Riot,
         Source::Heroic,
         Source::Lutris,
+        Source::MultiMc,
     ];
 
     /// Launchers gérés sur ce système d'exploitation.
     pub fn available(self) -> bool {
         match self {
             Source::Steam | Source::Heroic => true,
-            Source::Epic | Source::Gog => cfg!(windows),
+            Source::Epic | Source::Gog | Source::Riot => cfg!(windows),
+            Source::MultiMc => true,
             Source::Lutris => cfg!(target_os = "linux"),
         }
     }
@@ -39,6 +45,12 @@ impl Source {
             Source::Gog => "Jeux GOG installés (lancés directement, sans GOG Galaxy).",
             Source::Heroic => "Jeux Epic et GOG installés avec Heroic Games Launcher.",
             Source::Lutris => "Jeux installés avec Lutris (hors jeux Steam, déjà importés).",
+            Source::Riot => {
+                "Jeux Riot installés (League of Legends, VALORANT, Legends of Runeterra…)."
+            }
+            Source::MultiMc => {
+                "Instances Minecraft de MultiMC ou de Prism Launcher : chaque instance devient un jeu."
+            }
         }
     }
 
@@ -49,6 +61,8 @@ impl Source {
             Source::Gog => "GOG",
             Source::Heroic => "Heroic",
             Source::Lutris => "Lutris",
+            Source::Riot => "Riot Games",
+            Source::MultiMc => "Minecraft",
         }
     }
 
@@ -59,6 +73,8 @@ impl Source {
             Source::Gog => egui::Color32::from_rgb(180, 120, 240),
             Source::Heroic => egui::Color32::from_rgb(255, 170, 60),
             Source::Lutris => egui::Color32::from_rgb(255, 120, 80),
+            Source::Riot => egui::Color32::from_rgb(235, 60, 70),
+            Source::MultiMc => egui::Color32::from_rgb(110, 190, 80),
         }
     }
 
@@ -71,6 +87,19 @@ impl Source {
             Source::Gog => &["GalaxyClient.exe", "GalaxyClientService.exe"],
             Source::Heroic => &["heroic", "heroic.exe"],
             Source::Lutris => &["lutris"],
+            Source::Riot => &[
+                "RiotClientServices.exe",
+                "Riot Client.exe",
+                "RiotClientUx.exe",
+                "RiotClientUxRender.exe",
+                "RiotClientCrashHandler.exe",
+            ],
+            Source::MultiMc => &[
+                "MultiMC.exe",
+                "MultiMC",
+                "prismlauncher.exe",
+                "prismlauncher",
+            ],
         }
     }
 }
@@ -112,6 +141,34 @@ pub struct Game {
     /// Temps de jeu total mesuré par PlayNow, en secondes.
     #[serde(default)]
     pub playtime_secs: u64,
+    /// Programmes à lancer en même temps que le jeu (ex. Porofessor avec League of Legends).
+    #[serde(default)]
+    pub companions: Vec<Companion>,
+}
+
+/// Programme associé à un jeu : lancé avec lui, éventuellement fermé à la fin de la partie.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Companion {
+    pub path: PathBuf,
+    /// Arguments facultatifs.
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "yes")]
+    pub close_on_exit: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Game {
+    /// Texte de recherche des jaquettes : le nom du jeu, ou « Minecraft » pour une instance.
+    pub fn cover_query(&self) -> String {
+        match self.source {
+            Source::MultiMc => "Minecraft".into(),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 pub fn now_unix() -> u64 {

@@ -79,6 +79,7 @@ pub fn scan() -> Vec<Game> {
             cover_custom: false,
             last_played: None,
             playtime_secs: 0,
+            companions: Vec::new(),
         });
     }
     games

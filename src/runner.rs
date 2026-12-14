@@ -35,6 +35,8 @@ pub struct Control {
     pub stop: AtomicBool,
     /// Ne pas fermer le launcher à la fin.
     pub keep_launcher: AtomicBool,
+    /// Fermer le launcher tout de suite, sans attendre la fin du compte à rebours.
+    pub close_now: AtomicBool,
 }
 
 /// Pourquoi le launcher est resté ouvert.
@@ -150,6 +152,8 @@ pub fn launch(
             return finish(Outcome::Failed, Some(message));
         }
         send(RunEvent::Waiting(id.clone()));
+        // Programmes associés (ex. Porofessor avec League of Legends).
+        let to_close = start_companions(&game, &sys);
 
         let dir = game.install_dir.clone().filter(|d| d.is_dir());
         if dir.is_none() && game.steam_appid.is_none() {
@@ -158,9 +162,16 @@ pub fn launch(
                 Some("dossier d'installation inconnu".into()),
             );
         }
+        // Les programmes associés ne comptent pas comme « le jeu », même s'ils sont dans son dossier.
+        let ignored: Vec<String> = game
+            .companions
+            .iter()
+            .filter_map(|c| c.path.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .collect();
         let is_running = |sys: &System| -> Option<&'static str> {
             if let Some(dir) = &dir
-                && game_running(sys, dir, game.source)
+                && game_running(sys, dir, game.source, &ignored)
             {
                 return Some("processus");
             }
@@ -225,6 +236,11 @@ pub fn launch(
             id: id.clone(),
             seconds,
         });
+        if !to_close.is_empty() {
+            log(format!("fermeture des programmes associés : {to_close:?}"));
+            let names: Vec<&str> = to_close.iter().map(String::as_str).collect();
+            kill_processes(&names);
+        }
 
         // Fermeture du launcher.
         if !opts.close_launcher {
@@ -242,7 +258,10 @@ pub fn launch(
             delay: opts.close_delay_secs,
         });
         let keep = || control.keep_launcher.load(Ordering::Relaxed) || stopped();
-        sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &keep);
+        let now = || control.close_now.load(Ordering::Relaxed);
+        sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &|| {
+            keep() || now()
+        });
         if keep() {
             return finish(Outcome::LauncherKept(KeepReason::UserChoice), None);
         }
@@ -252,6 +271,41 @@ pub fn launch(
             finish(Outcome::CloseFailed, None)
         }
     });
+}
+
+/// Lance les programmes associés au jeu qui ne tournent pas déjà.
+/// Renvoie les noms de processus à fermer à la fin de la partie (seulement ceux lancés ici).
+fn start_companions(game: &Game, sys: &System) -> Vec<String> {
+    let mut to_close = Vec::new();
+    for c in &game.companions {
+        let Some(name) = c.path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        let running = sys
+            .processes()
+            .values()
+            .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case(&name));
+        if running {
+            config::log(format!("[{}] {name} déjà ouvert", game.name));
+            continue;
+        }
+        let mut cmd = std::process::Command::new(&c.path);
+        cmd.args(&c.args);
+        if let Some(dir) = c.path.parent() {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                config::log(format!("[{}] {name} lancé", game.name));
+                std::thread::spawn(move || child.wait());
+                if c.close_on_exit {
+                    to_close.push(name);
+                }
+            }
+            Err(e) => config::log(format!("[{}] impossible de lancer {name} : {e}", game.name)),
+        }
+    }
+    to_close
 }
 
 /// Attend `total`, en se réveillant tôt si `cancel` devient vrai.
@@ -321,7 +375,7 @@ fn launcher_running(sys: &System, source: Source) -> bool {
 
 /// Un processus « appartient » au jeu si son exécutable, son dossier de travail
 /// ou sa ligne de commande pointe dans le dossier d'installation (utile pour Wine/Proton).
-fn game_running(sys: &System, dir: &Path, source: Source) -> bool {
+fn game_running(sys: &System, dir: &Path, source: Source, ignored: &[String]) -> bool {
     let dir = norm(&dir.to_string_lossy());
     if dir.len() < 4 {
         return false;
@@ -336,6 +390,9 @@ fn game_running(sys: &System, dir: &Path, source: Source) -> bool {
         if Some(*pid) == me
             || matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
             || is_launcher_process(&p.name().to_string_lossy(), source)
+            || ignored
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&p.name().to_string_lossy()))
         {
             return false;
         }
@@ -488,6 +545,7 @@ mod tests {
             cover_custom: false,
             last_played: None,
             playtime_secs: 0,
+            companions: Vec::new(),
         }
     }
 
@@ -623,6 +681,91 @@ mod tests {
         let mut steam = std::process::Command::new(&bin).arg("300").spawn().unwrap();
         assert!(close_launcher(Source::Steam));
         assert!(steam.wait().map(|s| !s.success()).unwrap_or(false));
+    }
+
+    /// « Fermer maintenant » n'attend pas la fin d'un long compte à rebours.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn fermer_maintenant() {
+        let mut launcher = faux_launcher();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let control = Arc::new(Control::default());
+        launch(
+            faux_jeu("maintenant", 3),
+            RunOptions {
+                close_launcher: true,
+                close_delay_secs: 600,
+                only_if_started_by_us: false,
+            },
+            control.clone(),
+            tx,
+            eframe::egui::Context::default(),
+        );
+        let debut = Instant::now();
+        let mut fin = String::new();
+        for e in rx.iter() {
+            if matches!(e, RunEvent::Closing { .. }) {
+                control.close_now.store(true, Ordering::Relaxed);
+            }
+            fin = format!("{e:?}");
+        }
+        assert!(fin.contains("LauncherClosed"));
+        assert!(debut.elapsed() < Duration::from_secs(60));
+        assert!(launcher.wait().map(|s| !s.success()).unwrap_or(false));
+    }
+
+    /// Un programme associé démarre avec le jeu et se ferme à la fin.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn programme_associe() {
+        let dir = std::env::temp_dir().join("playnow-associe");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Copie de sleep : nom de processus reconnaissable.
+        let bin = dir.join("compagnon");
+        let _ = std::fs::copy("/bin/sleep", &bin);
+        let mut game = faux_jeu("associe", 4);
+        game.companions = vec![crate::model::Companion {
+            path: bin.clone(),
+            args: vec!["300".into()],
+            close_on_exit: true,
+        }];
+        let (tx, rx) = std::sync::mpsc::channel();
+        launch(
+            game,
+            RunOptions {
+                close_launcher: false,
+                close_delay_secs: 1,
+                only_if_started_by_us: false,
+            },
+            Arc::new(Control::default()),
+            tx,
+            eframe::egui::Context::default(),
+        );
+        // Pendant la partie, le programme associé tourne…
+        let mut vu_pendant = false;
+        for e in rx.iter() {
+            if matches!(e, RunEvent::Playing(_)) {
+                let mut sys = System::new().unwrap();
+                refresh(&mut sys);
+                vu_pendant = sys
+                    .processes()
+                    .values()
+                    .any(|p| p.name().to_string_lossy() == "compagnon");
+            }
+        }
+        assert!(vu_pendant, "le programme associé aurait dû démarrer");
+        // … et il est fermé à la fin.
+        std::thread::sleep(Duration::from_millis(500));
+        let mut sys = System::new().unwrap();
+        refresh(&mut sys);
+        assert!(
+            !sys.processes()
+                .values()
+                .any(|p| p.name().to_string_lossy() == "compagnon"
+                    && !matches!(p.status(), ProcessStatus::Zombie))
+        );
     }
 
     #[test]

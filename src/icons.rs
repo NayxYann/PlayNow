@@ -1,0 +1,42 @@
+//! Icônes Lucide (https://lucide.dev, licence ISC), réduites aux glyphes utilisés
+//! (voir assets/fonts/README.md). Chaque constante est un caractère de la police d'icônes.
+
+pub const LIBRARY: &str = "\u{E100}"; // library
+pub const SETTINGS: &str = "\u{E154}"; // settings
+pub const PUZZLE: &str = "\u{E29C}"; // puzzle
+pub const REFRESH: &str = "\u{E145}"; // refresh-cw
+pub const SEARCH: &str = "\u{E151}"; // search
+pub const GRID: &str = "\u{E0FF}"; // layout-grid
+pub const GRID_SMALL: &str = "\u{E0E9}"; // grid-3x3
+pub const LIST: &str = "\u{E106}"; // list
+pub const PLAY: &str = "\u{E13C}"; // play
+pub const STOP: &str = "\u{E083}"; // circle-stop
+pub const FOLDER: &str = "\u{E247}"; // folder-open
+pub const IMAGE: &str = "\u{E0F6}"; // image
+pub const IMAGE_PLUS: &str = "\u{E1F7}"; // image-plus
+pub const TRASH: &str = "\u{E18E}"; // trash-2
+pub const CLOCK: &str = "\u{E087}"; // clock
+pub const CLOSE: &str = "\u{E1B2}"; // x
+pub const WAND: &str = "\u{E357}"; // wand-sparkles
+pub const GAMEPAD: &str = "\u{E0DF}"; // gamepad-2
+pub const HISTORY: &str = "\u{E1F5}"; // history
+pub const POWER: &str = "\u{E140}"; // power
+pub const PALETTE: &str = "\u{E1DD}"; // palette
+pub const MONITOR: &str = "\u{E11D}"; // monitor
+pub const SUN: &str = "\u{E178}"; // sun
+pub const MOON: &str = "\u{E11E}"; // moon
+pub const TIMER: &str = "\u{E1E0}"; // timer
+pub const FILE: &str = "\u{E0CC}"; // file-text
+pub const INFO: &str = "\u{E0F9}"; // info
+pub const ROCKET: &str = "\u{E286}"; // rocket
+pub const CHECK: &str = "\u{E06C}"; // check
+pub const HOURGLASS: &str = "\u{E296}"; // hourglass
+pub const DOOR: &str = "\u{E3D5}"; // door-closed
+pub const WINDOW: &str = "\u{E426}"; // app-window
+pub const SLIDERS: &str = "\u{E29A}"; // sliders-horizontal
+pub const LAYERS: &str = "\u{E529}"; // layers
+pub const LINK: &str = "\u{E102}"; // link
+pub const CHEVRON: &str = "\u{E06D}"; // chevron-down
+pub const EYE_OFF: &str = "\u{E0BB}"; // eye-off
+pub const QUIT: &str = "\u{E10E}"; // log-out
+pub const SORT: &str = "\u{E37D}"; // arrow-up-down

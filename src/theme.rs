@@ -1,8 +1,8 @@
 //! Thèmes : un mode (clair, sombre, système) × une couleur (bleu, vert, rose, gris, Steam).
 //!
 //! La couleur ne change pas seulement l'accent : fonds, panneaux et cartes sont teintés,
-//! pour que toute l'application change d'ambiance. « Steam » reprend les couleurs du client
-//! Steam (dans l'esprit du thème Helium de Playnite), avec des coins plus carrés.
+//! pour que toute l'application change d'ambiance. « Personnalisé » construit toute la
+//! palette à partir d'une seule couleur choisie par l'utilisateur.
 
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use serde::{Deserialize, Serialize};
@@ -30,12 +30,15 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeColor {
-    #[default]
     Bleu,
     Vert,
     Rose,
+    #[default]
     Gris,
-    Steam,
+    /// Palette construite à partir de `Settings::custom_color`.
+    /// (« Steam » : nom de ce thème dans la version 0.3, remplacé.)
+    #[serde(alias = "Steam")]
+    Personnalise,
 }
 
 impl ThemeColor {
@@ -44,7 +47,7 @@ impl ThemeColor {
         ThemeColor::Vert,
         ThemeColor::Rose,
         ThemeColor::Gris,
-        ThemeColor::Steam,
+        ThemeColor::Personnalise,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,7 +56,7 @@ impl ThemeColor {
             ThemeColor::Vert => "Vert",
             ThemeColor::Rose => "Rose",
             ThemeColor::Gris => "Gris",
-            ThemeColor::Steam => "Steam",
+            ThemeColor::Personnalise => "Personnalisé",
         }
     }
 }
@@ -91,7 +94,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub fn palette(color: ThemeColor, dark: bool) -> Palette {
+pub fn palette(color: ThemeColor, dark: bool, custom: Color32) -> Palette {
     // Couleurs d'état communes.
     let (green, orange, red) = if dark {
         (rgb(60, 200, 120), rgb(255, 170, 60), rgb(255, 120, 110))
@@ -222,37 +225,99 @@ pub fn palette(color: ThemeColor, dark: bool) -> Palette {
             p.muted = rgb(105, 105, 105);
             p
         }
-        // Couleurs du client Steam (#171a21, #1b2838, #2a475e, #66c0f4, #c7d5e0).
-        (ThemeColor::Steam, true) => {
-            let mut p = base_dark(
-                rgb(27, 40, 56),
-                rgb(23, 26, 33),
-                rgb(42, 71, 94),
-                rgb(32, 48, 66),
-                rgb(102, 192, 244),
-                rgb(42, 71, 94),
-                rgb(61, 103, 136),
-            );
-            p.text = rgb(199, 213, 224);
-            p.muted = rgb(139, 152, 164);
-            p.on_accent = rgb(23, 26, 33);
-            p.field = rgb(16, 22, 30);
-            p.radius = 3;
-            p
+        (ThemeColor::Personnalise, dark) => generated(custom, dark),
+    }
+}
+
+/// Luminance relative (WCAG).
+pub fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
         }
-        (ThemeColor::Steam, false) => {
-            let mut p = base_light(
-                rgb(228, 234, 240),
-                rgb(206, 218, 229),
-                rgb(190, 206, 220),
-                rgb(244, 247, 250),
-                rgb(26, 120, 190),
-                rgb(206, 218, 229),
-                rgb(188, 204, 219),
-            );
-            p.text = rgb(27, 40, 56);
-            p.radius = 3;
-            p
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// Rapport de contraste (WCAG) entre deux couleurs.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Mélange `a` vers `b` (t = 0 → a, t = 1 → b).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// Palette complète construite à partir d'une seule couleur :
+/// les fonds sont des gris neutres légèrement teintés, l'accent est ajusté pour rester lisible.
+pub fn generated(color: Color32, dark: bool) -> Palette {
+    let (green, orange, red) = if dark {
+        (rgb(60, 200, 120), rgb(255, 170, 60), rgb(255, 120, 110))
+    } else {
+        (rgb(22, 150, 80), rgb(205, 110, 0), rgb(205, 50, 45))
+    };
+    if dark {
+        let bg = mix(rgb(15, 16, 19), color, 0.06);
+        // Accent assez clair pour ressortir sur le fond sombre.
+        let mut accent = color;
+        while contrast(accent, bg) < 4.0 && luminance(accent) < 0.95 {
+            accent = mix(accent, Color32::WHITE, 0.08);
+        }
+        Palette {
+            dark: true,
+            bg,
+            panel: mix(rgb(21, 22, 26), color, 0.08),
+            card: mix(rgb(33, 35, 41), color, 0.12),
+            section: mix(rgb(26, 27, 32), color, 0.09),
+            accent,
+            on_accent: if contrast(Color32::WHITE, accent) >= 3.0 {
+                Color32::WHITE
+            } else {
+                rgb(14, 15, 18)
+            },
+            text: rgb(232, 234, 238),
+            muted: rgb(146, 151, 162),
+            green,
+            orange,
+            red,
+            field: mix(rgb(11, 12, 15), color, 0.04),
+            button: mix(rgb(38, 40, 47), color, 0.12),
+            button_hover: mix(rgb(50, 53, 62), color, 0.18),
+            radius: 10,
+        }
+    } else {
+        // Accent assez foncé pour ressortir sur le blanc.
+        let mut accent = color;
+        while contrast(accent, Color32::WHITE) < 3.5 && luminance(accent) > 0.02 {
+            accent = mix(accent, Color32::BLACK, 0.08);
+        }
+        Palette {
+            dark: false,
+            bg: mix(rgb(245, 245, 247), color, 0.04),
+            panel: mix(rgb(234, 235, 238), color, 0.07),
+            card: mix(rgb(219, 221, 226), color, 0.10),
+            section: Color32::WHITE,
+            accent,
+            on_accent: if contrast(Color32::WHITE, accent) >= 3.0 {
+                Color32::WHITE
+            } else {
+                rgb(14, 15, 18)
+            },
+            text: rgb(24, 26, 32),
+            muted: rgb(96, 101, 114),
+            green,
+            orange,
+            red,
+            field: Color32::WHITE,
+            button: mix(rgb(226, 227, 231), color, 0.10),
+            button_hover: mix(rgb(212, 214, 220), color, 0.16),
+            radius: 10,
         }
     }
 }
@@ -265,7 +330,7 @@ pub fn p() -> Palette {
         .read()
         .ok()
         .and_then(|g| *g)
-        .unwrap_or_else(|| palette(ThemeColor::Bleu, true))
+        .unwrap_or_else(|| palette(ThemeColor::Gris, true, Color32::GRAY))
 }
 
 /// Le mode « Système » résolu en clair ou sombre.
@@ -278,8 +343,8 @@ pub fn resolve_dark(ctx: &egui::Context, mode: ThemeMode) -> bool {
 }
 
 /// Applique le thème à egui (couleurs des widgets, fenêtres, menus…).
-pub fn apply(ctx: &egui::Context, color: ThemeColor, dark: bool) {
-    let pal = palette(color, dark);
+pub fn apply(ctx: &egui::Context, color: ThemeColor, dark: bool, custom: Color32) {
+    let pal = palette(color, dark, custom);
     if let Ok(mut g) = CURRENT.write() {
         *g = Some(pal);
     }
@@ -340,38 +405,51 @@ pub fn apply(ctx: &egui::Context, color: ThemeColor, dark: bool) {
 mod tests {
     use super::*;
 
+    fn verifier(p: &Palette, nom: &str) {
+        for bg in [p.bg, p.panel, p.section, p.card] {
+            assert!(contrast(p.text, bg) >= 4.5, "{nom} : texte");
+            assert!(contrast(p.muted, bg) >= 3.0, "{nom} : texte secondaire");
+        }
+        assert!(
+            contrast(p.on_accent, p.accent) >= 2.5,
+            "{nom} : texte sur l'accent"
+        );
+        assert!(contrast(p.accent, p.bg) >= 2.0, "{nom} : accent visible");
+    }
+
     /// Le texte doit rester lisible sur tous les fonds, dans tous les thèmes (seuils WCAG AA).
     #[test]
     fn contraste_suffisant() {
-        fn lum(c: Color32) -> f32 {
-            let f = |v: u8| {
-                let v = v as f32 / 255.0;
-                if v <= 0.03928 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-        }
-        fn ratio(a: Color32, b: Color32) -> f32 {
-            let (x, y) = (lum(a), lum(b));
-            (x.max(y) + 0.05) / (x.min(y) + 0.05)
-        }
         for c in ThemeColor::ALL {
             for dark in [true, false] {
-                let p = palette(c, dark);
-                for bg in [p.bg, p.panel, p.section, p.card] {
-                    assert!(ratio(p.text, bg) >= 4.5, "{c:?} dark={dark} texte");
-                    assert!(
-                        ratio(p.muted, bg) >= 3.0,
-                        "{c:?} dark={dark} texte secondaire"
-                    );
-                }
-                assert!(
-                    ratio(p.on_accent, p.accent) >= 2.5,
-                    "{c:?} dark={dark} accent"
+                verifier(
+                    &palette(c, dark, rgb(138, 99, 255)),
+                    &format!("{c:?} sombre={dark}"),
                 );
+            }
+        }
+    }
+
+    /// Même avec une couleur personnalisée extrême, l'interface reste lisible.
+    #[test]
+    fn couleurs_personnalisees() {
+        let mut seed = 12345u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        let mut couleurs = vec![
+            Color32::BLACK,
+            Color32::WHITE,
+            rgb(255, 255, 0),
+            rgb(0, 0, 255),
+        ];
+        for _ in 0..200 {
+            couleurs.push(rgb(next(), next(), next()));
+        }
+        for c in couleurs {
+            for dark in [true, false] {
+                verifier(&generated(c, dark), &format!("{c:?} sombre={dark}"));
             }
         }
     }
