@@ -6,12 +6,13 @@
 //!   et leur taille quand le moteur la donne.
 //! - Options : moteur, page suivante (« Charger plus »), fond transparent, taille exacte.
 //!
-//! Moteurs : Google (par défaut, comme Playnite), Bing, DuckDuckGo, Qwant. Si un moteur ne
-//! renvoie rien, l'interface propose les autres.
+//! Moteurs : Google (par défaut, comme Playnite), Bing, DuckDuckGo, Qwant. Le moteur choisi
+//! par l'utilisateur est respecté ; seule la toute première recherche à l'ouverture de la
+//! fenêtre bascule sur un autre moteur si celui par défaut ne répond pas.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Engine {
     #[default]
     Google,
@@ -27,6 +28,17 @@ impl Engine {
         Engine::DuckDuckGo,
         Engine::Qwant,
     ];
+
+    /// Adresse de la même recherche dans le navigateur (pour choisir l'image à la main).
+    pub fn browser_url(self, text: &str) -> String {
+        let q = encode(text);
+        match self {
+            Engine::Google => format!("https://www.google.com/search?q={q}&tbm=isch"),
+            Engine::Bing => format!("https://www.bing.com/images/search?q={q}"),
+            Engine::DuckDuckGo => format!("https://duckduckgo.com/?q={q}&iax=images&ia=images"),
+            Engine::Qwant => format!("https://www.qwant.com/?q={q}&t=images"),
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -137,6 +149,13 @@ fn google(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
     )
     .map_err(|e| format!("Google : {e}"))?;
     let list = parse_google(&html);
+    if list.is_empty() && (html.contains("enablejs") || html.contains("/sorry/")) {
+        return Err(
+            "Google refuse les recherches faites hors d'un navigateur (JavaScript exigé ou \
+             vérification anti-robot)"
+                .into(),
+        );
+    }
     if list.is_empty() {
         return Err(
             "Google : aucun résultat lisible (page de consentement ou format changé)".into(),

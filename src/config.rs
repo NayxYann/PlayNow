@@ -164,6 +164,9 @@ pub struct Settings {
     pub auto_covers: bool,
     /// Autoriser la recherche d'images sur le web (« nom du jeu cover »).
     pub web_search: bool,
+    /// Moteur de recherche d'images choisi par l'utilisateur (None : Google, avec bascule
+    /// automatique vers un autre moteur s'il ne répond pas).
+    pub image_engine: Option<crate::websearch::Engine>,
 
     // --- Intégrations
     pub integrations: BTreeMap<Source, Integration>,
@@ -219,6 +222,7 @@ impl Default for Settings {
             card_width: 160.0,
             auto_covers: true,
             web_search: true,
+            image_engine: None,
             integrations,
             porofessor: PorofessorSettings::default(),
         }

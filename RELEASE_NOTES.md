@@ -29,7 +29,7 @@ Première version officielle de PlayNow : un lanceur de jeux simple pour Windows
 **Jaquettes et icônes**
 - Chaque jeu a une jaquette et son **icône officielle** : celle du launcher, celle extraite de l'exécutable du jeu, ou celle de Steam. Elle est affichée dans la liste et dans le coin des grandes jaquettes.
 - Fenêtre « Jaquette et icône » inspirée de Playnite : fichier, lien, retirer, recherche web, automatique.
-- Recherche d'images comme Playnite : `"Nom du jeu" cover`, Google, Bing, DuckDuckGo ou Qwant, images aux vraies proportions avec leur taille, résolution, transparent, « Charger plus ».
+- Recherche d'images comme Playnite : `"Nom du jeu" cover`, Google, Bing, DuckDuckGo ou Qwant, images aux vraies proportions avec leur taille, résolution, transparent, « Charger plus ». Le moteur choisi est retenu et n'est plus remplacé automatiquement ; bouton « Ouvrir dans le navigateur » pour choisir l'image à la main.
 - Jaquettes automatiques sans clé ni compte : launcher, cache du client Steam, images officielles Steam, puis recherche web au bon format.
 - Formats portrait, paysage et carré.
 

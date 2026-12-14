@@ -174,8 +174,11 @@ struct ImageSearch {
     results: Vec<Candidate>,
     loading: bool,
     message: Option<String>,
-    /// Moteurs déjà essayés pour cette recherche (bascule automatique si l'un ne répond pas).
+    /// Moteurs déjà essayés pour la recherche d'ouverture.
     tried: Vec<Engine>,
+    /// Bascule automatique vers un autre moteur : seulement pour la première recherche faite
+    /// à l'ouverture. Dès que l'utilisateur choisit un moteur ou relance, on s'y tient.
+    auto_fallback: bool,
     selected: Option<String>,
 }
 
@@ -736,13 +739,14 @@ impl PlayNowApp {
                         s.message = (s.results.len() == before && query.page > 0)
                             .then(|| "Plus de résultats.".to_string());
                     }
-                    Err(e) if query.page == 0 && s.results.is_empty() => {
+                    Err(e) if s.auto_fallback && query.page == 0 && s.results.is_empty() => {
                         // Le moteur n'a rien donné : on essaie automatiquement le suivant.
                         s.tried.push(query.engine);
                         match Engine::ALL.into_iter().find(|e| !s.tried.contains(e)) {
                             Some(next) => {
                                 s.message = Some(format!(
-                                    "{} n'a rien renvoyé ({e}). Essai avec {}…",
+                                    "{} n'a rien renvoyé ({e}). Résultats de {} à la place ; \
+                                     le moteur se change en bas à gauche.",
                                     query.engine.label(),
                                     next.label()
                                 ));
@@ -763,7 +767,16 @@ impl PlayNowApp {
                             }
                         }
                     }
-                    Err(e) => s.message = Some(e),
+                    Err(e) => {
+                        s.message = Some(if s.results.is_empty() {
+                            format!(
+                                "{e}. Essaie un autre moteur, ou « Ouvrir dans le navigateur » \
+                                 puis colle l'adresse de l'image avec le bouton lien."
+                            )
+                        } else {
+                            e
+                        })
+                    }
                 }
             }
             CoverResult::NotFound { game_id, kind } => {
@@ -797,7 +810,7 @@ impl PlayNowApp {
             game_id: id.to_string(),
             game_name: game.name.clone(),
             kind,
-            engine: Engine::Google,
+            engine: self.settings.image_engine.unwrap_or_default(),
             text: covers::default_query(&game.cover_query(), kind),
             transparent: false,
             width: String::new(),
@@ -809,6 +822,8 @@ impl PlayNowApp {
             loading: true,
             message: None,
             tried: Vec::new(),
+            // Moteur choisi par l'utilisateur : on s'y tient, même s'il ne répond pas.
+            auto_fallback: self.settings.image_engine.is_none(),
             selected: None,
         };
         let q = s.web_query(0);
@@ -1974,6 +1989,7 @@ impl PlayNowApp {
         let mut open = true;
         let mut apply: Option<String> = None;
         let mut search = false;
+        let mut engine_chosen = false;
         let mut more = false;
         let mut cancel = false;
         let kind = s.kind;
@@ -2067,6 +2083,7 @@ impl PlayNowApp {
                         for e in Engine::ALL {
                             if ui.selectable_value(&mut s.engine, e, e.label()).clicked() {
                                 search = true;
+                                engine_chosen = true;
                             }
                         }
                     });
@@ -2077,6 +2094,16 @@ impl PlayNowApp {
                 );
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     search = true;
+                }
+                if ui
+                    .button(format!("{}  Ouvrir dans le navigateur", icons::GLOBE))
+                    .on_hover_text(
+                        "Ouvre la même recherche dans ton navigateur. Clic droit sur une image → \
+                         « Copier l'adresse de l'image », puis bouton lien dans Jaquette et icône.",
+                    )
+                    .clicked()
+                {
+                    let _ = open::that(s.engine.browser_url(s.text.trim()));
                 }
             });
             ui.horizontal(|ui| {
@@ -2129,7 +2156,13 @@ impl PlayNowApp {
             });
         });
 
+        if engine_chosen && self.settings.image_engine != Some(s.engine) {
+            self.settings.image_engine = Some(s.engine);
+            config::save_settings(&self.settings);
+        }
         if search || more {
+            // L'utilisateur a relancé lui-même : plus de changement de moteur automatique.
+            s.auto_fallback = false;
             let page = if more {
                 s.query.as_ref().map_or(0, |q| q.page + 1)
             } else {
