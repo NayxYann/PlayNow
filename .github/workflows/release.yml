@@ -1,0 +1,90 @@
+name: Release
+
+# Publication d'une version officielle, lancée à la main :
+# onglet Actions → Release → Run workflow → numéro de version (ex. 1.0.0).
+# Le workflow compile, prépare les archives et l'AppImage, puis crée le tag et la release.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Numéro de version, sans le « v » (ex. 1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+          - os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Version cohérente avec Cargo.toml
+        shell: bash
+        run: |
+          CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$CARGO_VERSION" != "${{ inputs.version }}" ]; then
+            echo "::error::Cargo.toml indique $CARGO_VERSION, la release demandée est ${{ inputs.version }}"
+            exit 1
+          fi
+
+      - name: Dépendances Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test
+
+      - name: Compilation (release)
+        run: cargo build --release
+
+      - name: Archives Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          7z a dist/PlayNow-windows-x64.zip ./target/release/playnow.exe
+
+      - name: Archive Linux + AppImage
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist
+          tar -czf dist/PlayNow-linux-x64.tar.gz -C target/release playnow
+          bash packaging/linux/build-appimage.sh dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist-${{ runner.os }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publication
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: PlayNow v${{ inputs.version }}
+          body_path: RELEASE_NOTES.md
+          make_latest: true
+          files: dist/*

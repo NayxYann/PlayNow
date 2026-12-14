@@ -5,7 +5,8 @@ Première version officielle de PlayNow : un lanceur de jeux simple pour Windows
 ### Téléchargement
 
 - **Windows** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe` (aucune installation).
-- **Linux** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ### Fonctionnalités
 

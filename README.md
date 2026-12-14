@@ -132,13 +132,22 @@ Le démarrage automatique crée `~/.config/autostart/playnow.desktop` sous Linux
 
 ## Installation
 
-Les exécutables Windows et Linux sont compilés automatiquement par GitHub Actions :
+Les versions officielles sont sur la page [Releases](https://github.com/NayxYann/PlayNow/releases) :
 
-- à chaque push : onglet **Actions** → dernier build → *Artifacts* ;
-- à chaque version officielle (tag `v*`, ex. `v1.0.0`) : une **Release** est publiée sur la page [Releases](https://github.com/NayxYann/PlayNow/releases), avec l'archive Windows (`.zip`) et l'archive Linux (`.tar.gz`).
+| Fichier | Système | Utilisation |
+|---|---|---|
+| `PlayNow-windows-x64.zip` | Windows 10 / 11 | décompresser, lancer `playnow.exe` (aucune installation) |
+| `PlayNow-x86_64.AppImage` | Linux | `chmod +x PlayNow-x86_64.AppImage` puis double-clic (ou `./PlayNow-x86_64.AppImage`) |
+| `PlayNow-linux-x64.tar.gz` | Linux | décompresser, lancer `./playnow` |
 
-**Windows** : décompresse `PlayNow-windows-x64.zip` et lance `playnow.exe`. Aucune installation n'est nécessaire.
-**Linux** : décompresse `PlayNow-linux-x64.tar.gz` et lance `./playnow`.
+Entre deux versions, chaque push compile aussi Windows et Linux : onglet **Actions** → dernier build → *Artifacts*.
+
+### Publier une version
+
+1. Mettre le numéro dans `Cargo.toml` (`version = "1.0.0"`) et les nouveautés dans `RELEASE_NOTES.md`.
+2. Onglet **Actions** → **Release** → **Run workflow** → numéro de version (`1.0.0`).
+
+Le workflow vérifie que le numéro correspond à `Cargo.toml`, lance les tests, compile Windows et Linux, fabrique l'AppImage (`packaging/linux/build-appimage.sh`), puis crée le tag `v1.0.0` et la release avec ses fichiers.
 
 ### Compiler soi-même
 

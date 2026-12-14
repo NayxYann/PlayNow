@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PlayNow
+GenericName=Lanceur de jeux
+Comment=Tous tes jeux au même endroit
+Exec=playnow
+Icon=playnow
+Terminal=false
+Categories=Game;
+StartupWMClass=playnow

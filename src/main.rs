@@ -25,6 +25,23 @@ use std::sync::Arc;
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
 
+    // `playnow --export-icon <fichier.png>` : enregistre l'icône de l'application
+    // (utilisé pour fabriquer l'AppImage Linux).
+    if let Some(i) = args.iter().position(|a| a == "--export-icon") {
+        let path = args.get(i + 1).map(String::as_str).unwrap_or("playnow.png");
+        let size = 256;
+        let rgba = icon::rgba(
+            size,
+            egui::Color32::from_rgb(88, 166, 255),
+            egui::Color32::WHITE,
+        );
+        match image::RgbaImage::from_raw(size, size, rgba).map(|img| img.save(path)) {
+            Some(Ok(())) => println!("icône enregistrée : {path}"),
+            _ => eprintln!("impossible d'enregistrer l'icône dans {path}"),
+        }
+        return Ok(());
+    }
+
     // `playnow --scan` : affiche les jeux détectés dans le terminal (diagnostic).
     if args.iter().any(|a| a == "--scan") {
         let settings = config::load_settings();
