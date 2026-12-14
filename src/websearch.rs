@@ -6,11 +6,9 @@
 //!   et leur taille quand le moteur la donne.
 //! - Options : moteur, page suivante (« Charger plus »), fond transparent, taille exacte.
 //!
-//! Moteurs : Bing (par défaut), DuckDuckGo, Qwant, lus directement par PlayNow. Google Images
-//! n'est plus utilisable hors d'un navigateur (JavaScript et protection anti-robot) : il s'ouvre
-//! dans le navigateur et PlayNow récupère l'image copiée (voir l'interface). Le moteur choisi
-//! par l'utilisateur est respecté ; seule la première recherche, tant qu'aucun moteur n'a été
-//! choisi, bascule sur un autre si celui par défaut ne répond pas.
+//! Moteurs : Bing (par défaut), lu directement par PlayNow, et Google Images, qui n'est
+//! utilisable que dans un navigateur (JavaScript et protection anti-robot) : il s'ouvre dans le
+//! navigateur et PlayNow récupère l'image copiée (voir l'interface).
 
 use serde::{Deserialize, Serialize};
 
@@ -19,20 +17,13 @@ pub enum Engine {
     Google,
     #[default]
     Bing,
-    DuckDuckGo,
-    Qwant,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 4] = [
-        Engine::Google,
-        Engine::Bing,
-        Engine::DuckDuckGo,
-        Engine::Qwant,
-    ];
+    pub const ALL: [Engine; 2] = [Engine::Google, Engine::Bing];
 
     /// Moteurs que PlayNow sait interroger lui-même (recherche automatique, bascule).
-    pub const AUTOMATIC: [Engine; 3] = [Engine::Bing, Engine::DuckDuckGo, Engine::Qwant];
+    pub const AUTOMATIC: [Engine; 1] = [Engine::Bing];
 
     /// Google s'utilise dans le navigateur de l'utilisateur.
     pub fn in_browser(self) -> bool {
@@ -45,8 +36,6 @@ impl Engine {
         match self {
             Engine::Google => format!("https://www.google.com/search?q={q}&tbm=isch"),
             Engine::Bing => format!("https://www.bing.com/images/search?q={q}"),
-            Engine::DuckDuckGo => format!("https://duckduckgo.com/?q={q}&iax=images&ia=images"),
-            Engine::Qwant => format!("https://www.qwant.com/?q={q}&t=images"),
         }
     }
 
@@ -54,8 +43,6 @@ impl Engine {
         match self {
             Engine::Google => "Google",
             Engine::Bing => "Bing",
-            Engine::DuckDuckGo => "DuckDuckGo",
-            Engine::Qwant => "Qwant",
         }
     }
 }
@@ -85,8 +72,6 @@ pub fn search(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String
     let mut list = match q.engine {
         Engine::Google => google(agent, q),
         Engine::Bing => bing(agent, q),
-        Engine::DuckDuckGo => duckduckgo(agent, q),
-        Engine::Qwant => qwant(agent, q),
     }?;
     if let Some((w, h)) = q.size {
         list.retain(|i| i.size.is_none_or(|s| s == (w, h)));
@@ -150,8 +135,11 @@ fn bing(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
     if let Some((w, h)) = q.size {
         filters.push(format!("+filterui:imagesize-custom_{w}_{h}"));
     }
+    // La page « async » ne contient que la grille de résultats de la recherche (c'est elle que
+    // la page de Bing charge au défilement). La page complète mélange d'autres images
+    // (tendances, recherches associées) qui n'ont rien à voir avec la recherche.
     let mut url = format!(
-        "https://www.bing.com/images/search?q={}&first={}&count=35&form=IRFLTR",
+        "https://www.bing.com/images/async?q={}&first={}&count=35&async=1&mmasync=1&setlang=fr",
         encode(&q.text),
         q.page * 35 + 1
     );
@@ -175,7 +163,9 @@ fn html_unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Chaque résultat Bing porte un attribut `m="{…"murl":"…","turl":"…"…}"` (JSON échappé).
+/// Chaque résultat Bing est un lien `class="iusc"` qui porte un attribut
+/// `m="{…"murl":"…","turl":"…"…}"` (JSON échappé) ; la taille suit dans `<span class="nowrap">`
+/// (« 1920 x 1080 · jpeg »).
 pub fn parse_bing(html: &str) -> Vec<WebImage> {
     #[derive(Deserialize)]
     struct Meta {
@@ -184,175 +174,53 @@ pub fn parse_bing(html: &str) -> Vec<WebImage> {
     }
     let mut out: Vec<WebImage> = Vec::new();
     let mut rest = html;
-    while let Some(pos) = rest.find(" m=\"{") {
-        let after = &rest[pos + 4..];
-        let Some(end) = after.find('"') else { break };
-        let raw = html_unescape(&after[..end]);
-        rest = &after[end..];
-        let Ok(meta) = serde_json::from_str::<Meta>(&raw) else {
+    while let Some(pos) = rest.find("class=\"iusc\"") {
+        let tag_end = rest[pos..].find('>').map_or(rest.len(), |i| pos + i);
+        // L'attribut m peut être avant ou après la classe dans la balise.
+        let tag_start = rest[..pos].rfind('<').unwrap_or(0);
+        let tag = &rest[tag_start..tag_end];
+        rest = &rest[tag_end..];
+        let Some(m) = tag.find(" m=\"") else {
             continue;
         };
-        if let Some(murl) = meta.murl.filter(|u| u.starts_with("http")) {
-            out.push(WebImage {
-                thumb: meta.turl.unwrap_or_else(|| murl.clone()),
-                url: murl,
-                size: None,
-            });
+        let after = &tag[m + 4..];
+        let Some(end) = after.find('"') else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<Meta>(&html_unescape(&after[..end])) else {
+            continue;
+        };
+        let Some(murl) = meta.murl.filter(|u| u.starts_with("http")) else {
+            continue;
+        };
+        if out.iter().any(|x| x.url == murl) {
+            continue;
         }
+        // Taille : dans la suite du résultat, avant le résultat suivant.
+        let next = rest.find("class=\"iusc\"").unwrap_or(rest.len());
+        let size = bing_size(&rest[..next]);
+        out.push(WebImage {
+            thumb: meta.turl.unwrap_or_else(|| murl.clone()),
+            url: murl,
+            size,
+        });
     }
     out
 }
 
-// ---------------------------------------------------------------- DuckDuckGo
-
-fn duckduckgo(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
-    let text = encode(&q.text);
-    let posted = agent
-        .post("https://duckduckgo.com/")
-        .header("Accept-Language", ACCEPT_LANGUAGE)
-        .content_type("application/x-www-form-urlencoded")
-        .send(format!("q={text}"))
-        .ok()
-        .and_then(|mut r| r.body_mut().read_to_string().ok());
-    let vqd = posted
-        .as_deref()
-        .and_then(extract_vqd)
-        .or_else(|| {
-            get_text(
-                agent,
-                &format!("https://duckduckgo.com/?q={text}&iax=images&ia=images"),
-                None,
-            )
-            .ok()
-            .as_deref()
-            .and_then(extract_vqd)
-        })
-        .ok_or("DuckDuckGo : jeton de recherche introuvable")?;
-
-    #[derive(Deserialize)]
-    struct Res {
-        #[serde(default)]
-        results: Vec<Item>,
-    }
-    #[derive(Deserialize)]
-    struct Item {
-        image: String,
-        thumbnail: Option<String>,
-        width: Option<u32>,
-        height: Option<u32>,
-    }
-    let mut filters = vec![String::new(); 5];
-    if let Some((w, h)) = q.size {
-        filters[0] = format!("size:{w}x{h}");
-    }
-    if q.transparent {
-        filters[1] = "type:transparent".into();
-    }
-    let url = format!(
-        "https://duckduckgo.com/i.js?l=fr-fr&o=json&q={text}&vqd={}&f={}&p=1&s={}",
-        encode(&vqd),
-        encode(&filters.join(",")),
-        q.page * 100
-    );
-    let res: Res = agent
-        .get(&url)
-        .header("Referer", "https://duckduckgo.com/")
-        .header("Accept", "application/json, text/javascript, */*; q=0.01")
-        .call()
-        .map_err(|e| format!("DuckDuckGo : {e}"))?
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("DuckDuckGo : réponse illisible ({e})"))?;
-    let list: Vec<WebImage> = res
-        .results
-        .into_iter()
-        .filter(|i| i.image.starts_with("http"))
-        .map(|i| WebImage {
-            thumb: i.thumbnail.unwrap_or_else(|| i.image.clone()),
-            url: i.image,
-            size: i.width.zip(i.height),
-        })
-        .collect();
-    if list.is_empty() {
-        return Err("DuckDuckGo : aucun résultat".into());
-    }
-    Ok(list)
-}
-
-/// Le jeton `vqd` apparaît sous la forme `vqd="4-123…"`, `vqd='…'` ou `vqd=4-123…&`.
-pub fn extract_vqd(html: &str) -> Option<String> {
-    let start = html.find("vqd=")? + 4;
-    let rest = &html[start..];
-    let (rest, end_chars): (&str, &[char]) = match rest.chars().next()? {
-        '"' => (&rest[1..], &['"']),
-        '\'' => (&rest[1..], &['\'']),
-        _ => (rest, &['&', '"', '\'', ' ', ';', ',', ')']),
-    };
-    let end = rest.find(end_chars).unwrap_or(rest.len());
-    let v = &rest[..end];
-    (!v.is_empty() && v.len() < 200).then(|| v.to_string())
-}
-
-// ---------------------------------------------------------------- Qwant
-
-fn qwant(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
-    let url = format!(
-        "https://api.qwant.com/v3/search/images?q={}&count=50&locale=fr_FR&offset={}&device=desktop&safesearch=1",
-        encode(&q.text),
-        q.page * 50
-    );
-    let text = get_text(agent, &url, None).map_err(|e| format!("Qwant : {e}"))?;
-    let list = parse_qwant(&text)?;
-    if list.is_empty() {
-        return Err("Qwant : aucun résultat".into());
-    }
-    Ok(list)
-}
-
-pub fn parse_qwant(json: &str) -> Result<Vec<WebImage>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("Qwant : réponse illisible ({e})"))?;
-    let num = |v: &serde_json::Value| -> Option<u32> {
-        match v {
-            serde_json::Value::Number(n) => n.as_u64().map(|n| n as u32),
-            serde_json::Value::String(s) => s.parse().ok(),
-            _ => None,
-        }
-    };
-    let items = v
-        .pointer("/data/result/items")
-        .and_then(|i| i.as_array())
-        .cloned()
-        .unwrap_or_default();
-    Ok(items
-        .iter()
-        .filter_map(|i| {
-            let media = i.get("media")?.as_str()?.to_string();
-            if !media.starts_with("http") {
-                return None;
-            }
-            let thumb = i
-                .get("thumbnail")
-                .and_then(|t| t.as_str())
-                .map(|t| {
-                    if t.starts_with("//") {
-                        format!("https:{t}")
-                    } else {
-                        t.to_string()
-                    }
-                })
-                .unwrap_or_else(|| media.clone());
-            let size = i
-                .get("width")
-                .and_then(num)
-                .zip(i.get("height").and_then(num));
-            Some(WebImage {
-                url: media,
-                thumb,
-                size,
-            })
-        })
-        .collect())
+/// « 1920 x 1080 » (ou « 1920 × 1080 ») dans le bloc d'un résultat.
+fn bing_size(block: &str) -> Option<(u32, u32)> {
+    let span = block.find("class=\"nowrap\"")?;
+    let text = &block[span..];
+    let text = &text[text.find('>')? + 1..];
+    let text = &text[..text.find('<')?];
+    let mut nums = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty())
+        .map(|n| n.parse::<u32>().ok());
+    let w = nums.next()??;
+    let h = nums.next()??;
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 #[cfg(test)]
@@ -360,19 +228,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lecture_bing_qwant_ddg() {
-        let html = r#"<a class="iusc" m="{&quot;murl&quot;:&quot;https://exemple.fr/c.jpg&quot;,&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=1&quot;}"></a>"#;
+    fn lecture_bing() {
+        let html = r#"<ul class="dgControl_list"><li><div class="iuscp"><a class="iusc" style="" m="{&quot;murl&quot;:&quot;https://exemple.fr/lol.jpg&quot;,&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=1&quot;}" href="/images/x"><img/></a><div class="img_info"><span class="nowrap">1920 x 1080 · jpeg</span></div></div></li><li><a m="{&quot;murl&quot;:&quot;https://exemple.fr/b.png&quot;}" class="iusc"></a></li></ul><a class="autre" m="{&quot;murl&quot;:&quot;https://pub.fr/x.jpg&quot;}"></a>"#;
         let r = parse_bing(html);
-        assert_eq!(r[0].url, "https://exemple.fr/c.jpg");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].url, "https://exemple.fr/lol.jpg");
         assert_eq!(r[0].thumb, "https://tse1.mm.bing.net/th?id=1");
+        assert_eq!(r[0].size, Some((1920, 1080)));
+        assert_eq!(r[1].url, "https://exemple.fr/b.png");
+        assert_eq!(r[1].size, None);
+    }
 
-        let json = r#"{"status":"success","data":{"result":{"items":[{"media":"https://e.fr/a.jpg","thumbnail":"//s1.qwant.com/t/a","width":"600","height":900},{"media":"data:x"}]}}}"#;
-        let r = parse_qwant(json).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].size, Some((600, 900)));
-        assert_eq!(r[0].thumb, "https://s1.qwant.com/t/a");
-
-        assert_eq!(extract_vqd(r#"vqd="4-123";"#).as_deref(), Some("4-123"));
+    /// Recherche réelle sur Bing (réseau nécessaire) :
+    /// `cargo test -- --ignored bing_en_direct --nocapture`
+    #[test]
+    #[ignore]
+    fn bing_en_direct() {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            .user_agent(crate::covers::USER_AGENT)
+            .build()
+            .into();
+        for text in [
+            "league of legends",
+            "\"League of Legends\" cover",
+            "\"Hades\" icon",
+        ] {
+            let q = WebQuery {
+                text: text.into(),
+                engine: Engine::Bing,
+                page: 0,
+                transparent: false,
+                size: None,
+            };
+            let list = search(&agent, &q).expect("Bing");
+            println!("{text} : {} images", list.len());
+            for i in list.iter().take(8) {
+                println!("   {:?} {}", i.size, i.url);
+            }
+            assert!(list.len() >= 10);
+        }
     }
 
     #[test]

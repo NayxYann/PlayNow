@@ -91,7 +91,7 @@ Chaque jeu a une **jaquette** et une **icône**. *Clic droit → Jaquette et ic�
 **Recherche sur Internet** (comme la fenêtre « Google Images » de Playnite) :
 - la recherche par défaut est `"Nom du jeu" cover` (ou `"Nom du jeu" icon`). Les guillemets imposent le nom exact, ce qui donne des résultats cohérents ;
 - les images sont affichées **avec leurs vraies proportions** (jamais étirées), avec leur taille dessous ;
-- en bas : **Chercher**, le **moteur** (Bing par défaut, DuckDuckGo, Qwant ou Google ; le choix est retenu), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
+- en bas : **Chercher**, le **moteur** (Bing par défaut ou Google ; le choix est retenu), la recherche modifiable, la **résolution** avec des **préréglages**, **Transparent**, **Charger plus**, **Sélectionner** et **Annuler** ;
 - si un moteur ne répond pas, PlayNow passe tout seul au suivant ;
 - les images officielles (Steam, launcher, exécutable du jeu) sont proposées en tête ;
 - un clic sélectionne une image, un double-clic l'applique.
@@ -185,7 +185,7 @@ src/
 ├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
 ├── covers.rs      jaquettes et icônes : sources officielles, automatique, cache
-├── websearch.rs   recherche d'images (Bing, DuckDuckGo, Qwant ; Google dans le navigateur)
+├── websearch.rs   recherche d'images (Bing ; Google dans le navigateur)
 ├── clipboard.rs   image copiée depuis le navigateur (Google Images)
 ├── exeicon.rs     icône officielle extraite de l'exécutable du jeu
 ├── textures.rs    chargement des jaquettes en mémoire graphique

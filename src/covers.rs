@@ -19,7 +19,7 @@ use std::time::Duration;
 
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 /// Navigateur de bureau courant : certains sites refusent les clients inconnus.
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

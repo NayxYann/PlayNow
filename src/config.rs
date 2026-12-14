@@ -166,6 +166,7 @@ pub struct Settings {
     pub web_search: bool,
     /// Moteur de recherche d'images choisi par l'utilisateur (None : Google, avec bascule
     /// automatique vers un autre moteur s'il ne répond pas).
+    #[serde(deserialize_with = "lenient_engine")]
     pub image_engine: Option<crate::websearch::Engine>,
 
     // --- Intégrations
@@ -227,6 +228,16 @@ impl Default for Settings {
             porofessor: PorofessorSettings::default(),
         }
     }
+}
+
+/// Un moteur retiré depuis (DuckDuckGo, Qwant) redevient « par défaut » au lieu d'empêcher
+/// la lecture de tous les réglages.
+fn lenient_engine<'de, D>(d: D) -> Result<Option<crate::websearch::Engine>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 impl Settings {
@@ -346,4 +357,21 @@ pub fn load_library() -> Vec<Game> {
 
 pub fn save_library(games: &[Game]) {
     write_json("library.json", &games);
+}
+
+#[cfg(test)]
+mod tests_moteur {
+    use super::*;
+
+    #[test]
+    fn moteur_retire() {
+        let s: Settings = serde_json::from_str(r#"{"image_engine":"Qwant","card_width":200.0}"#)
+            .expect("réglages lisibles");
+        assert_eq!(s.image_engine, None);
+        assert_eq!(s.card_width, 200.0);
+        let s: Settings = serde_json::from_str(r#"{"image_engine":"Google"}"#).unwrap();
+        assert_eq!(s.image_engine, Some(crate::websearch::Engine::Google));
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.image_engine, None);
+    }
 }

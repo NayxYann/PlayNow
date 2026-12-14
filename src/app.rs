@@ -2541,7 +2541,7 @@ impl PlayNowApp {
                         ui,
                         "Comme Playnite, sans clé ni compte. Ordre : jaquette du client Steam (sur ton disque), \
                          image officielle de la boutique Steam (aussi pour les jeux Epic, GOG… présents sur Steam), \
-                         puis recherche d'images « nom du jeu cover » (Bing, puis DuckDuckGo et Qwant en secours). \
+                         puis recherche d'images « nom du jeu cover » (Bing). \
                          Les images qui ont déjà la bonne forme passent en premier ; sinon l'image est recadrée.",
                     );
                 });
