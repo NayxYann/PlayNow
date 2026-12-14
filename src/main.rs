@@ -10,6 +10,7 @@ mod model;
 mod runner;
 mod scan;
 mod textures;
+mod theme;
 mod tray;
 
 use eframe::egui;

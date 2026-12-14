@@ -1,22 +1,25 @@
-//! Jaquettes : recherche par nom de jeu + format, téléchargement et cache local.
+//! Jaquettes : recherche par nom de jeu, téléchargement et cache local.
 //!
-//! Sources, dans l'ordre (aucune clé n'est nécessaire pour les trois premières) :
-//! 1. **Steam (identifiant connu)** : image officielle d'un jeu Steam.
-//! 2. **Boutique Steam (par nom)** : on cherche le nom du jeu dans la boutique Steam ; la plupart
-//!    des jeux Epic / GOG / Lutris y existent aussi, et on récupère leur jaquette officielle.
-//! 3. **Recherche web** : recherche d'images « nom du jeu cover », filtrée par forme (portrait,
-//!    paysage, carré) ; la première image au bon format est retenue, comme dans Playnite.
-//! 4. **SteamGridDB** (facultatif, avec une clé gratuite) : jaquettes faites par la communauté.
+//! Aucune clé ni compte n'est nécessaire. Sources, dans l'ordre :
+//! 1. **Cache local de Steam** (jeux Steam) : le client Steam garde ses jaquettes sur le disque
+//!    (`appcache/librarycache`), c'est exactement l'image affichée dans Steam.
+//! 2. **Images officielles Steam** : l'API publique de la boutique donne l'adresse exacte des
+//!    images. Les jeux récents (ex. *Far Far West*) ont des adresses avec un identifiant
+//!    unique : les anciennes adresses « devinées » ne marchent plus pour eux.
+//! 3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur
+//!    Steam ; on récupère alors leur jaquette officielle.
+//! 4. **Recherche d'images sur le web**, comme Playnite : « nom du jeu cover » sur DuckDuckGo
+//!    (puis Bing en secours), **sans filtre de format**. Les images qui ont déjà la bonne forme
+//!    passent en premier ; sinon la première image est utilisée et recadrée.
 //!
 //! Tout le travail réseau se fait dans un thread dédié pour ne jamais figer l'interface.
 
 use crate::config::{self, CoverFormat};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-const SGDB_API: &str = "https://www.steamgriddb.com/api/v2";
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// Navigateur de bureau courant : certains sites refusent les clients inconnus.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -24,12 +27,14 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
-    /// Image en taille réelle.
+    /// Image en taille réelle : adresse web ou chemin local.
     pub url: String,
-    /// Miniature affichée dans le sélecteur.
+    /// Miniature affichée dans le sélecteur (adresse utilisable par egui).
     pub thumb: String,
     pub origin: &'static str,
-    /// Image officielle (Steam) : son format est garanti, pas besoin de le vérifier.
+    /// Dimensions annoncées par la source, si connues.
+    pub size: Option<(u32, u32)>,
+    /// Image officielle (Steam) : forme garantie.
     pub trusted: bool,
 }
 
@@ -38,12 +43,11 @@ pub struct SearchParams {
     pub query: String,
     pub steam_appid: Option<u32>,
     pub format: CoverFormat,
-    pub sgdb_key: String,
     pub web_search: bool,
 }
 
 pub enum CoverJob {
-    /// Cherche et applique automatiquement la première jaquette trouvée.
+    /// Cherche et applique automatiquement la meilleure jaquette.
     Auto {
         game_id: String,
         params: SearchParams,
@@ -100,18 +104,26 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
     for job in rx {
         let res = match job {
             CoverJob::Auto { game_id, params } => {
-                let (list, _) = candidates(&agent, &params, true);
-                let found = list.into_iter().find_map(|c| {
-                    let check = if c.trusted { None } else { Some(params.format) };
-                    download(&agent, &c.url, &game_id, check).ok()
-                });
-                match found {
+                let (list, notes) = candidates(&agent, &params, true);
+                match list
+                    .iter()
+                    .take(12)
+                    .find_map(|c| fetch(&agent, &c.url, &game_id).ok())
+                {
                     Some(path) => CoverResult::Applied {
                         game_id,
                         path,
                         custom: false,
                     },
-                    None => CoverResult::NotFound { game_id },
+                    None => {
+                        config::log(format!(
+                            "jaquette introuvable pour « {} » ({} proposition(s)) {}",
+                            params.query,
+                            list.len(),
+                            notes.join(" · ")
+                        ));
+                        CoverResult::NotFound { game_id }
+                    }
                 }
             }
             CoverJob::Search { game_id, params } => {
@@ -130,47 +142,170 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
                     }
                 }
             }
-            CoverJob::Apply { game_id, source } => {
-                let r = if source.starts_with("http://") || source.starts_with("https://") {
-                    download(&agent, &source, &game_id, None)
-                } else {
-                    copy_local(&source, &game_id)
-                };
-                match r {
-                    Ok(path) => CoverResult::Applied {
-                        game_id,
-                        path,
-                        custom: true,
-                    },
-                    Err(message) => CoverResult::Error { game_id, message },
-                }
-            }
+            CoverJob::Apply { game_id, source } => match fetch(&agent, &source, &game_id) {
+                Ok(path) => CoverResult::Applied {
+                    game_id,
+                    path,
+                    custom: true,
+                },
+                Err(message) => CoverResult::Error { game_id, message },
+            },
         };
         let _ = results.send(res);
         ctx.request_repaint();
     }
 }
 
-// ---------------------------------------------------------------- Steam
+// ---------------------------------------------------------------- Steam : cache local
 
-fn steam_candidates(appid: u32, format: CoverFormat) -> Vec<Candidate> {
-    // Deux CDN : si l'un n'a pas l'image, l'autre l'a souvent.
-    let shared = format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{appid}");
-    let cloudflare = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}");
-    let urls: Vec<String> = match format {
-        CoverFormat::Portrait => vec![
-            format!("{shared}/library_600x900_2x.jpg"),
-            format!("{cloudflare}/library_600x900.jpg"),
-        ],
-        CoverFormat::Paysage => vec![format!("{shared}/header.jpg")],
-        CoverFormat::Carre => vec![],
+/// Adresse `file://` qu'egui sait lire sur chaque système
+/// (sous Windows, il faut la forme `file:///C:/…`).
+pub fn file_uri(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        format!("file:///{}", s.replace('\\', "/"))
+    } else {
+        format!("file://{s}")
+    }
+}
+
+/// Nom des fichiers de jaquette de Steam selon le format.
+fn steam_file_names(format: CoverFormat) -> &'static [&'static str] {
+    match format {
+        CoverFormat::Portrait => &["library_600x900_2x.jpg", "library_600x900.jpg"],
+        CoverFormat::Paysage => &["header.jpg", "library_header.jpg"],
+        CoverFormat::Carre => &[],
+    }
+}
+
+/// Jaquettes déjà présentes dans le cache du client Steam.
+/// Anciens clients : `librarycache/<appid>_library_600x900.jpg` ;
+/// clients récents : `librarycache/<appid>/[<code>/]library_600x900.jpg`.
+fn steam_local_candidates(appid: u32, format: CoverFormat) -> Vec<Candidate> {
+    steam_local_candidates_in(&crate::scan::steam_roots(), appid, format)
+}
+
+fn steam_local_candidates_in(roots: &[PathBuf], appid: u32, format: CoverFormat) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for root in roots {
+        let cache = root.join("appcache").join("librarycache");
+        for name in steam_file_names(format) {
+            let mut found = vec![cache.join(format!("{appid}_{name}"))];
+            let dir = cache.join(appid.to_string());
+            found.push(dir.join(name));
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    if e.path().is_dir() {
+                        found.push(e.path().join(name));
+                    }
+                }
+            }
+            for f in found.into_iter().filter(|f| f.is_file()) {
+                out.push(Candidate {
+                    thumb: file_uri(&f),
+                    url: f.to_string_lossy().to_string(),
+                    origin: "Steam (local)",
+                    size: None,
+                    trusted: true,
+                });
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- Steam : boutique
+
+#[derive(Deserialize)]
+struct GetItems {
+    response: GetItemsResponse,
+}
+
+#[derive(Deserialize)]
+struct GetItemsResponse {
+    #[serde(default)]
+    store_items: Vec<StoreItemAssets>,
+}
+
+#[derive(Deserialize)]
+struct StoreItemAssets {
+    assets: Option<Assets>,
+}
+
+#[derive(Deserialize)]
+struct Assets {
+    asset_url_format: Option<String>,
+    library_capsule: Option<String>,
+    library_capsule_2x: Option<String>,
+    header: Option<String>,
+}
+
+/// Adresses exactes des images d'un jeu, données par l'API publique de la boutique Steam.
+fn steam_asset_candidates(
+    agent: &ureq::Agent,
+    appid: u32,
+    format: CoverFormat,
+) -> Result<Vec<Candidate>, String> {
+    if format == CoverFormat::Carre {
+        return Ok(Vec::new());
+    }
+    let input = format!(
+        r#"{{"ids":[{{"appid":{appid}}}],"context":{{"language":"french","country_code":"FR"}},"data_request":{{"include_assets":true}}}}"#
+    );
+    let url = format!(
+        "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
+        encode(&input)
+    );
+    let mut resp = agent.get(&url).call().map_err(|e| format!("Steam : {e}"))?;
+    let data: GetItems = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| format!("Steam : réponse illisible ({e})"))?;
+    let Some(assets) = data.response.store_items.into_iter().find_map(|i| i.assets) else {
+        return Ok(Vec::new());
     };
-    urls.into_iter()
-        .map(|u| Candidate {
-            thumb: u.clone(),
-            url: u,
-            origin: "Steam",
-            trusted: true,
+    let Some(fmt) = assets.asset_url_format else {
+        return Ok(Vec::new());
+    };
+    let files: Vec<String> = match format {
+        CoverFormat::Portrait => [assets.library_capsule_2x, assets.library_capsule]
+            .into_iter()
+            .flatten()
+            .collect(),
+        _ => assets.header.into_iter().collect(),
+    };
+    Ok(files
+        .into_iter()
+        .map(|f| {
+            let u = format!(
+                "https://shared.akamai.steamstatic.com/store_item_assets/{}",
+                fmt.replace("${FILENAME}", &f)
+            );
+            Candidate {
+                thumb: u.clone(),
+                url: u,
+                origin: "Steam",
+                size: None,
+                trusted: true,
+            }
+        })
+        .collect())
+}
+
+/// Anciennes adresses « devinées » : marchent encore pour beaucoup de jeux plus anciens.
+fn steam_legacy_candidates(appid: u32, format: CoverFormat) -> Vec<Candidate> {
+    let base = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}");
+    steam_file_names(format)
+        .iter()
+        .map(|f| {
+            let u = format!("{base}/{f}");
+            Candidate {
+                thumb: u.clone(),
+                url: u,
+                origin: "Steam",
+                size: None,
+                trusted: true,
+            }
         })
         .collect()
 }
@@ -227,54 +362,125 @@ fn steam_store_lookup(agent: &ureq::Agent, name: &str, exact: bool) -> Result<Ve
     Ok(ids)
 }
 
-// ---------------------------------------------------------------- recherche web
-
-/// Filtre de forme du moteur d'images.
-fn aspect_filter(format: CoverFormat) -> &'static str {
-    match format {
-        CoverFormat::Portrait => "filterui:aspect-tall",
-        CoverFormat::Paysage => "filterui:aspect-wide",
-        CoverFormat::Carre => "filterui:aspect-square",
+/// Toutes les images Steam d'un jeu (officielles puis anciennes adresses).
+fn steam_app_candidates(
+    agent: &ureq::Agent,
+    appid: u32,
+    format: CoverFormat,
+    notes: &mut Vec<String>,
+) -> Vec<Candidate> {
+    let mut list = steam_asset_candidates(agent, appid, format).unwrap_or_else(|e| {
+        notes.push(e);
+        Vec::new()
+    });
+    for c in steam_legacy_candidates(appid, format) {
+        if !list.iter().any(|x| x.url == c.url) {
+            list.push(c);
+        }
     }
+    list
 }
 
-/// Recherche d'images « <nom du jeu> cover » (Bing Images), filtrée par forme.
-fn web_candidates(
-    agent: &ureq::Agent,
-    query: &str,
-    format: CoverFormat,
-) -> Result<Vec<Candidate>, String> {
-    let q = format!("{query} cover");
-    let url = format!(
-        "https://www.bing.com/images/search?q={}&qft=+{}&form=IRFLTR&first=1",
-        encode(&q),
-        aspect_filter(format)
-    );
-    let mut resp = agent
-        .get(&url)
+// ---------------------------------------------------------------- recherche web
+
+/// Recherche d'images DuckDuckGo (même source que Playnite).
+/// Étape 1 : la page de recherche donne un jeton `vqd` ; étape 2 : `i.js` renvoie du JSON.
+fn ddg_candidates(agent: &ureq::Agent, query: &str) -> Result<Vec<Candidate>, String> {
+    let q = encode(query);
+    let page = agent
+        .get(&format!(
+            "https://duckduckgo.com/?q={q}&iax=images&ia=images"
+        ))
         .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
         .call()
-        .map_err(|e| format!("recherche web : {e}"))?;
-    let html = resp
+        .map_err(|e| format!("DuckDuckGo : {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("DuckDuckGo : {e}"))?;
+    let vqd = extract_vqd(&page).ok_or("DuckDuckGo : jeton de recherche introuvable")?;
+
+    #[derive(Deserialize)]
+    struct Res {
+        #[serde(default)]
+        results: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        image: String,
+        thumbnail: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    }
+    let url = format!(
+        "https://duckduckgo.com/i.js?l=fr-fr&o=json&q={q}&vqd={}&f=,,,,,&p=1",
+        encode(&vqd)
+    );
+    let data: Res = agent
+        .get(&url)
+        .header("Referer", "https://duckduckgo.com/")
+        .header("Accept", "application/json, text/javascript, */*; q=0.01")
+        .call()
+        .map_err(|e| format!("DuckDuckGo : {e}"))?
+        .body_mut()
+        .read_json()
+        .map_err(|e| format!("DuckDuckGo : réponse illisible ({e})"))?;
+    Ok(data
+        .results
+        .into_iter()
+        .filter(|i| i.image.starts_with("http"))
+        .map(|i| Candidate {
+            thumb: i.thumbnail.unwrap_or_else(|| i.image.clone()),
+            url: i.image,
+            origin: "Web",
+            size: i.width.zip(i.height),
+            trusted: false,
+        })
+        .collect())
+}
+
+/// Le jeton `vqd` apparaît sous la forme `vqd="4-123…"`, `vqd='…'` ou `vqd=4-123…&`.
+pub fn extract_vqd(html: &str) -> Option<String> {
+    let start = html.find("vqd=")? + 4;
+    let rest = &html[start..];
+    let (rest, end_chars): (&str, &[char]) = match rest.chars().next()? {
+        '"' => (&rest[1..], &['"']),
+        '\'' => (&rest[1..], &['\'']),
+        _ => (rest, &['&', '"', '\'', ' ', ';', ',', ')']),
+    };
+    let end = rest.find(end_chars).unwrap_or(rest.len());
+    let v = &rest[..end];
+    (!v.is_empty() && v.len() < 200).then(|| v.to_string())
+}
+
+/// Recherche d'images Bing (secours si DuckDuckGo ne répond pas).
+fn bing_candidates(agent: &ureq::Agent, query: &str) -> Result<Vec<Candidate>, String> {
+    let url = format!(
+        "https://www.bing.com/images/search?q={}&form=HDRSC2&first=1",
+        encode(query)
+    );
+    let html = agent
+        .get(&url)
+        .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+        .header("Cookie", "SRCHHPGUSR=ADLT=MODERATE; BCP=AD=0&AL=0&SM=0")
+        .call()
+        .map_err(|e| format!("Bing : {e}"))?
         .body_mut()
         .with_config()
         .limit(8 * 1024 * 1024)
         .read_to_string()
-        .map_err(|e| format!("recherche web : {e}"))?;
-    let list: Vec<Candidate> = parse_bing(&html)
+        .map_err(|e| format!("Bing : {e}"))?;
+    Ok(parse_bing(&html)
         .into_iter()
-        .take(30)
         .map(|(url, thumb)| Candidate {
             url,
             thumb,
             origin: "Web",
+            size: None,
             trusted: false,
         })
-        .collect();
-    if list.is_empty() {
-        return Err("recherche web : aucun résultat".into());
-    }
-    Ok(list)
+        .collect())
 }
 
 fn html_unescape(s: &str) -> String {
@@ -285,7 +491,7 @@ fn html_unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Extrait (image, miniature) des résultats : chaque résultat porte un attribut
+/// Extrait (image, miniature) des résultats Bing : chaque résultat porte un attribut
 /// `m="{…"murl":"…","turl":"…"…}"` (JSON échappé en HTML).
 pub fn parse_bing(html: &str) -> Vec<(String, String)> {
     #[derive(Deserialize)]
@@ -313,141 +519,87 @@ pub fn parse_bing(html: &str) -> Vec<(String, String)> {
     out
 }
 
-// ---------------------------------------------------------------- SteamGridDB
-
-#[derive(Deserialize)]
-struct SgdbResponse<T> {
-    success: bool,
-    #[serde(default = "Vec::new")]
-    data: Vec<T>,
-}
-
-#[derive(Deserialize)]
-struct SgdbGame {
-    id: u64,
-}
-
-#[derive(Deserialize)]
-struct SgdbGrid {
-    url: String,
-    thumb: String,
-}
-
-fn sgdb_get<T: for<'de> Deserialize<'de>>(
+/// Recherche web « nom du jeu cover » ; les images à la bonne forme passent devant.
+fn web_candidates(
     agent: &ureq::Agent,
-    key: &str,
-    path: &str,
-) -> Result<Vec<T>, String> {
-    let url = format!("{SGDB_API}{path}");
-    let mut resp = agent
-        .get(&url)
-        .header("Authorization", &format!("Bearer {key}"))
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(401) => "clé SteamGridDB invalide".to_string(),
-            ureq::Error::StatusCode(404) => "SteamGridDB : aucun résultat".to_string(),
-            other => format!("SteamGridDB : {other}"),
-        })?;
-    let body: SgdbResponse<T> = resp
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("SteamGridDB : réponse illisible ({e})"))?;
-    if !body.success {
-        return Err("SteamGridDB a refusé la requête".into());
-    }
-    Ok(body.data)
-}
-
-/// Encode un texte pour une adresse web.
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
+    query: &str,
+    format: CoverFormat,
+    notes: &mut Vec<String>,
+) -> Vec<Candidate> {
+    let q = format!("{query} cover");
+    let mut list = match ddg_candidates(agent, &q) {
+        Ok(l) if !l.is_empty() => l,
+        Ok(_) => {
+            notes.push("DuckDuckGo : aucun résultat".into());
+            Vec::new()
         }
-    }
-    out
-}
-
-fn sgdb_candidates(agent: &ureq::Agent, p: &SearchParams) -> Result<Vec<Candidate>, String> {
-    let dims = p.format.sgdb_dimensions();
-    let endpoint = |kind: &str, id: String| {
-        format!("/grids/{kind}/{id}?dimensions={dims}&types=static&nsfw=false&humor=false")
+        Err(e) => {
+            notes.push(e);
+            Vec::new()
+        }
     };
-
-    let mut grids: Vec<SgdbGrid> = Vec::new();
-    if let Some(appid) = p.steam_appid {
-        grids =
-            sgdb_get(agent, &p.sgdb_key, &endpoint("steam", appid.to_string())).unwrap_or_default();
-    }
-    if grids.is_empty() {
-        let games: Vec<SgdbGame> = sgdb_get(
-            agent,
-            &p.sgdb_key,
-            &format!("/search/autocomplete/{}", encode(&p.query)),
-        )?;
-        for g in games.iter().take(3) {
-            grids = sgdb_get(agent, &p.sgdb_key, &endpoint("game", g.id.to_string()))
-                .unwrap_or_default();
-            if !grids.is_empty() {
-                break;
-            }
+    if list.is_empty() {
+        match bing_candidates(agent, &q) {
+            Ok(l) if !l.is_empty() => list = l,
+            Ok(_) => notes.push("Bing : aucun résultat".into()),
+            Err(e) => notes.push(e),
         }
     }
-    Ok(grids
-        .into_iter()
-        .take(30)
-        .map(|g| Candidate {
-            url: g.url,
-            thumb: g.thumb,
-            origin: "SteamGridDB",
-            trusted: true,
-        })
-        .collect())
+    list.truncate(40);
+    // Tri stable : bonne forme d'abord, sans changer l'ordre de pertinence entre elles.
+    list.sort_by_key(|c| match c.size {
+        Some((w, h)) if format.accepts(w, h) => 0,
+        None => 1,
+        Some(_) => 2,
+    });
+    list
 }
 
 // ---------------------------------------------------------------- assemblage
 
 /// Toutes les propositions, dans l'ordre de préférence.
-/// `auto` : mode automatique (correspondance de nom stricte, on s'arrête dès qu'on a du sûr).
+/// `auto` : mode automatique (nom identique exigé dans la boutique Steam).
 fn candidates(agent: &ureq::Agent, p: &SearchParams, auto: bool) -> (Vec<Candidate>, Vec<String>) {
     let mut list: Vec<Candidate> = Vec::new();
     let mut notes = Vec::new();
     let query = p.query.trim();
+    let push = |list: &mut Vec<Candidate>, more: Vec<Candidate>| {
+        for c in more {
+            if !list.iter().any(|x| x.url == c.url) {
+                list.push(c);
+            }
+        }
+    };
 
-    // 1. Jeu Steam : image officielle.
+    // 1-2. Jeu Steam : cache local puis images officielles.
     if let Some(appid) = p.steam_appid {
-        list.extend(steam_candidates(appid, p.format));
+        push(&mut list, steam_local_candidates(appid, p.format));
+        push(
+            &mut list,
+            steam_app_candidates(agent, appid, p.format, &mut notes),
+        );
     }
-    // 2. Boutique Steam par nom (jeux Epic, GOG, Lutris…).
-    if !query.is_empty() && p.format != CoverFormat::Carre && (p.steam_appid.is_none() || !auto) {
+    // 3. Boutique Steam par nom (jeux Epic, GOG, Lutris…).
+    let trusted_found = list.iter().any(|c| c.trusted);
+    if !query.is_empty() && p.format != CoverFormat::Carre && !(auto && trusted_found) {
         match steam_store_lookup(agent, query, auto) {
             Ok(ids) => {
-                for id in ids {
-                    if Some(id) != p.steam_appid {
-                        list.extend(steam_candidates(id, p.format));
-                    }
+                for id in ids.into_iter().filter(|id| Some(*id) != p.steam_appid) {
+                    push(
+                        &mut list,
+                        steam_app_candidates(agent, id, p.format, &mut notes),
+                    );
                 }
             }
             Err(e) => notes.push(e),
         }
     }
-    // 3. SteamGridDB, si une clé est configurée.
-    if !p.sgdb_key.trim().is_empty() && !query.is_empty() && !(auto && !list.is_empty()) {
-        match sgdb_candidates(agent, p) {
-            Ok(more) => list.extend(more),
-            Err(e) => notes.push(e),
-        }
-    }
-    // 4. Recherche web « nom du jeu cover ».
-    if p.web_search && !query.is_empty() && !(auto && !list.is_empty()) {
-        match web_candidates(agent, query, p.format) {
-            Ok(more) => list.extend(more),
-            Err(e) => notes.push(e),
-        }
+    // 4. Recherche web, comme Playnite.
+    if p.web_search && !query.is_empty() {
+        push(
+            &mut list,
+            web_candidates(agent, query, p.format, &mut notes),
+        );
     }
     (list, notes)
 }
@@ -472,18 +624,12 @@ const MAX_W: u32 = 400;
 const MAX_H: u32 = 600;
 
 /// Enregistre l'image (réduite si besoin) sous un nom unique.
-/// `check` : refuse l'image si elle n'a pas la forme demandée.
-fn store(bytes: &[u8], game_id: &str, check: Option<CoverFormat>) -> Result<PathBuf, String> {
+fn store(bytes: &[u8], game_id: &str) -> Result<PathBuf, String> {
     let fmt =
         image::guess_format(bytes).map_err(|_| "ce fichier n'est pas une image".to_string())?;
     // Le décodage vérifie aussi qu'on n'a pas reçu une page d'erreur HTML.
     let img = image::load_from_memory(bytes).map_err(|e| format!("image illisible : {e}"))?;
-    if let Some(format) = check
-        && !format.accepts(img.width(), img.height())
-    {
-        return Err("format d'image différent de celui demandé".into());
-    }
-    if img.width() < 100 || img.height() < 100 {
+    if img.width() < 80 || img.height() < 80 {
         return Err("image trop petite".into());
     }
     let img = if img.width() > MAX_W || img.height() > MAX_H {
@@ -519,31 +665,45 @@ fn store(bytes: &[u8], game_id: &str, check: Option<CoverFormat>) -> Result<Path
     Ok(path)
 }
 
-fn download(
-    agent: &ureq::Agent,
-    url: &str,
-    game_id: &str,
-    check: Option<CoverFormat>,
-) -> Result<PathBuf, String> {
-    let mut resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("téléchargement impossible : {e}"))?;
-    let bytes = resp
-        .body_mut()
-        .with_config()
-        .limit(MAX_IMAGE_BYTES)
-        .read_to_vec()
-        .map_err(|e| format!("téléchargement interrompu : {e}"))?;
-    store(&bytes, game_id, check)
+/// Récupère une image (adresse web ou fichier local) et l'enregistre.
+fn fetch(agent: &ureq::Agent, source: &str, game_id: &str) -> Result<PathBuf, String> {
+    let source = source.trim().trim_matches('"');
+    if source.starts_with("http://") || source.starts_with("https://") {
+        let mut resp = agent
+            .get(source)
+            .call()
+            .map_err(|e| format!("téléchargement impossible : {e}"))?;
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE_BYTES)
+            .read_to_vec()
+            .map_err(|e| format!("téléchargement interrompu : {e}"))?;
+        store(&bytes, game_id)
+    } else {
+        let path = match source.strip_prefix("file:///") {
+            Some(p) if cfg!(windows) => p.to_string(),
+            Some(p) => format!("/{p}"),
+            None => source.strip_prefix("file://").unwrap_or(source).to_string(),
+        };
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("lecture de {path} impossible : {e}"))?;
+        store(&bytes, game_id)
+    }
 }
 
-fn copy_local(path: &str, game_id: &str) -> Result<PathBuf, String> {
-    let path = path.trim().trim_matches('"');
-    let path = path.strip_prefix("file:///").unwrap_or(path);
-    let path = path.strip_prefix("file://").unwrap_or(path);
-    let bytes = std::fs::read(path).map_err(|e| format!("lecture de {path} impossible : {e}"))?;
-    store(&bytes, game_id, None)
+/// Encode un texte pour une adresse web.
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// Supprime une ancienne jaquette si elle est dans le cache de PlayNow.
@@ -564,15 +724,28 @@ mod tests {
         image::DynamicImage::ImageRgb8(big)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let path = store(png.get_ref(), "test:reduction", Some(CoverFormat::Portrait)).unwrap();
+        let path = store(png.get_ref(), "test:reduction").unwrap();
         let saved = image::open(&path).unwrap();
         assert_eq!((saved.width(), saved.height()), (400, 600));
         assert_eq!(path.extension().unwrap(), "jpg");
         remove_cached(&path);
         assert!(!path.exists());
-        // Mauvaise forme refusée en mode automatique.
-        assert!(store(png.get_ref(), "test:x", Some(CoverFormat::Paysage)).is_err());
-        assert!(store(b"<html>erreur</html>", "test:x", None).is_err());
+        assert!(store(b"<html>erreur</html>", "test:x").is_err());
+    }
+
+    #[test]
+    fn fichier_local() {
+        let dir = std::env::temp_dir().join("playnow-test-local");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("jaquette.png");
+        image::RgbImage::from_pixel(300, 450, image::Rgb([1, 2, 3]))
+            .save(&f)
+            .unwrap();
+        let agent = make_agent();
+        let p = fetch(&agent, &f.to_string_lossy(), "test:local").unwrap();
+        remove_cached(&p);
+        let p = fetch(&agent, &file_uri(&f), "test:local").unwrap();
+        remove_cached(&p);
     }
 
     #[test]
@@ -583,8 +756,34 @@ mod tests {
         let r = parse_bing(html);
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].0, "https://exemple.fr/hades-cover.jpg");
-        assert_eq!(r[0].1, "https://tse1.mm.bing.net/th?id=1");
         assert_eq!(r[1].0, "https://exemple.fr/b.png?a=1&b=2");
+
+        assert_eq!(
+            extract_vqd(r#"<script>vqd="4-1234567890";</script>"#).as_deref(),
+            Some("4-1234567890")
+        );
+        assert_eq!(
+            extract_vqd("nrj('/d.js?q=x&vqd=4-99887766&kl=fr')").as_deref(),
+            Some("4-99887766")
+        );
+        assert_eq!(extract_vqd("rien"), None);
+    }
+
+    #[test]
+    fn cache_local_steam() {
+        // Faux dossier Steam temporaire (format des clients récents et anciens).
+        let root = std::env::temp_dir().join("playnow-test-steam");
+        let cache = root.join("appcache/librarycache");
+        std::fs::create_dir_all(cache.join("999001/abc123")).unwrap();
+        std::fs::write(cache.join("999001/abc123/library_600x900.jpg"), b"x").unwrap();
+        std::fs::write(cache.join("999002_library_600x900.jpg"), b"x").unwrap();
+        let roots = vec![root.clone()];
+        let new = steam_local_candidates_in(&roots, 999001, CoverFormat::Portrait);
+        let old = steam_local_candidates_in(&roots, 999002, CoverFormat::Portrait);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(new.len(), 1);
+        assert!(new[0].url.ends_with("library_600x900.jpg"));
+        assert_eq!(old.len(), 1);
     }
 
     #[test]
@@ -594,7 +793,7 @@ mod tests {
             "The%20Witcher%203%3A%20Wild%20Hunt"
         );
         assert_eq!(safe_name("heroic-gog:1207"), "heroic-gog_1207");
-        assert_eq!(simplify("Baldur's Gate 3™"), simplify("BALDURS GATE 3"));
+        assert_eq!(simplify("Far Far West™"), simplify("FAR FAR WEST"));
         assert!(CoverFormat::Portrait.accepts(600, 900));
         assert!(!CoverFormat::Portrait.accepts(920, 430));
     }

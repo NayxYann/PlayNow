@@ -1,16 +1,19 @@
 //! Lancement d'un jeu, suivi de son processus et fermeture automatique du launcher.
 //!
-//! Déroulement d'une session (chaque étape est envoyée à l'interface) :
+//! Déroulement d'une session (chaque étape est envoyée à l'interface et notée dans le journal) :
 //! 1. On note si le launcher tournait déjà, puis on démarre le jeu.
-//! 2. `Waiting` : on attend qu'un processus du dossier d'installation apparaisse
-//!    (le launcher peut faire une mise à jour, se connecter…).
+//! 2. `Waiting` : on attend que le jeu apparaisse (le launcher peut faire une mise à jour…).
 //! 3. `Playing` : le jeu tourne ; on mesure le temps de jeu.
 //! 4. `Ended` : le jeu est fermé (avec une marge : certains jeux redémarrent).
 //! 5. `Closing` : compte à rebours avant de fermer le launcher (annulable).
-//! 6. `Finished` : toujours envoyé en dernier, avec le résultat.
+//! 6. `Finished` : toujours envoyé en dernier, avec le résultat et sa raison.
 //!
-//! L'utilisateur peut à tout moment arrêter le suivi ou garder le launcher ouvert.
+//! Le jeu est repéré de deux façons, la première qui répond suffit :
+//! - un processus dont l'exécutable, le dossier ou la ligne de commande est dans le dossier
+//!   d'installation (fonctionne aussi avec Wine / Proton) ;
+//! - pour Steam, l'identifiant du jeu en cours que Steam publie lui-même (`RunningAppID`).
 
+use crate::config;
 use crate::model::{Game, LaunchMethod, Source};
 use std::path::Path;
 use std::sync::Arc;
@@ -34,12 +37,27 @@ pub struct Control {
     pub keep_launcher: AtomicBool,
 }
 
+/// Pourquoi le launcher est resté ouvert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepReason {
+    /// Fermeture automatique désactivée pour ce launcher.
+    Disabled,
+    /// Il était déjà ouvert avant le lancement (et le réglage demande de ne pas y toucher).
+    AlreadyOpen,
+    /// Il n'est plus ouvert (ou ne s'est jamais ouvert).
+    NotRunning,
+    /// L'utilisateur a cliqué sur « Garder ouvert ».
+    UserChoice,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Partie terminée, launcher fermé.
     LauncherClosed,
-    /// Partie terminée, launcher laissé ouvert (réglage, choix de l'utilisateur, ou déjà ouvert).
-    LauncherKept,
+    /// Partie terminée, launcher laissé ouvert.
+    LauncherKept(KeepReason),
+    /// Partie terminée, mais le launcher a refusé de se fermer.
+    CloseFailed,
     /// Le jeu n'a pas été repéré : on n'a pas touché au launcher.
     NotDetected,
     /// L'utilisateur a arrêté le suivi.
@@ -83,11 +101,19 @@ pub fn launch(
 ) {
     std::thread::spawn(move || {
         let id = game.id.clone();
+        let log = |msg: String| config::log(format!("[{}] {msg}", game.name));
         let send = |e: RunEvent| {
             let _ = tx.send(e);
             ctx.request_repaint();
         };
         let finish = |outcome: Outcome, message: Option<String>| {
+            log(format!(
+                "fin : {outcome:?}{}",
+                message
+                    .as_ref()
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default()
+            ));
             send(RunEvent::Finished {
                 id: id.clone(),
                 outcome,
@@ -113,17 +139,39 @@ pub fn launch(
         };
         refresh(&mut sys);
         let launcher_was_running = launcher_running(&sys, game.source);
+        log(format!(
+            "lancement ({:?}), dossier {:?}, {} déjà ouvert : {launcher_was_running}",
+            game.launch,
+            game.install_dir,
+            game.source.label()
+        ));
 
         if let Err(message) = start(&game.launch) {
             return finish(Outcome::Failed, Some(message));
         }
         send(RunEvent::Waiting(id.clone()));
 
-        let Some(dir) = game.install_dir.clone().filter(|d| d.is_dir()) else {
+        let dir = game.install_dir.clone().filter(|d| d.is_dir());
+        if dir.is_none() && game.steam_appid.is_none() {
             return finish(
                 Outcome::NotDetected,
                 Some("dossier d'installation inconnu".into()),
             );
+        }
+        let is_running = |sys: &System| -> Option<&'static str> {
+            if let Some(dir) = &dir
+                && game_running(sys, dir, game.source)
+            {
+                return Some("processus");
+            }
+            // On ne croit Steam que s'il tourne (sa valeur peut rester après un plantage).
+            if game.steam_appid.is_some()
+                && steam_running_appid() == game.steam_appid
+                && launcher_running(sys, Source::Steam)
+            {
+                return Some("Steam");
+            }
+            None
         };
 
         // Attente de l'apparition du jeu.
@@ -134,7 +182,11 @@ pub fn launch(
                 return finish(Outcome::Stopped, None);
             }
             refresh(&mut sys);
-            if game_running(&sys, &dir, game.source) {
+            if let Some(how) = is_running(&sys) {
+                log(format!(
+                    "jeu repéré ({how}) après {} s",
+                    begin.elapsed().as_secs()
+                ));
                 break;
             }
             if begin.elapsed() > DETECT_TIMEOUT {
@@ -157,7 +209,7 @@ pub fn launch(
                 return finish(Outcome::Stopped, None);
             }
             refresh(&mut sys);
-            if game_running(&sys, &dir, game.source) {
+            if is_running(&sys).is_some() {
                 gone = 0;
             } else {
                 gone += 1;
@@ -168,17 +220,22 @@ pub fn launch(
             .elapsed()
             .saturating_sub(POLL * GONE_POLLS)
             .as_secs();
+        log(format!("jeu fermé après {seconds} s de jeu"));
         send(RunEvent::Ended {
             id: id.clone(),
             seconds,
         });
 
         // Fermeture du launcher.
+        if !opts.close_launcher {
+            return finish(Outcome::LauncherKept(KeepReason::Disabled), None);
+        }
+        if opts.only_if_started_by_us && launcher_was_running {
+            return finish(Outcome::LauncherKept(KeepReason::AlreadyOpen), None);
+        }
         refresh(&mut sys);
-        let still_open = launcher_running(&sys, game.source) || game.source == Source::Steam;
-        let allowed = !(opts.only_if_started_by_us && launcher_was_running);
-        if !opts.close_launcher || !allowed || !still_open {
-            return finish(Outcome::LauncherKept, None);
+        if !launcher_running(&sys, game.source) {
+            return finish(Outcome::LauncherKept(KeepReason::NotRunning), None);
         }
         send(RunEvent::Closing {
             id: id.clone(),
@@ -187,10 +244,13 @@ pub fn launch(
         let keep = || control.keep_launcher.load(Ordering::Relaxed) || stopped();
         sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &keep);
         if keep() {
-            return finish(Outcome::LauncherKept, None);
+            return finish(Outcome::LauncherKept(KeepReason::UserChoice), None);
         }
-        close_launcher(game.source);
-        finish(Outcome::LauncherClosed, None);
+        if close_launcher(game.source) {
+            finish(Outcome::LauncherClosed, None)
+        } else {
+            finish(Outcome::CloseFailed, None)
+        }
     });
 }
 
@@ -253,9 +313,10 @@ fn is_launcher_process(name: &str, source: Source) -> bool {
 }
 
 fn launcher_running(sys: &System, source: Source) -> bool {
-    sys.processes()
-        .values()
-        .any(|p| is_launcher_process(&p.name().to_string_lossy(), source))
+    sys.processes().values().any(|p| {
+        !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
+            && is_launcher_process(&p.name().to_string_lossy(), source)
+    })
 }
 
 /// Un processus « appartient » au jeu si son exécutable, son dossier de travail
@@ -284,19 +345,121 @@ fn game_running(sys: &System, dir: &Path, source: Source) -> bool {
     })
 }
 
-pub fn close_launcher(source: Source) {
-    if source == Source::Steam {
-        // Fermeture propre de Steam (synchronise le cloud avant de quitter).
-        let _ = open::that_detached("steam://exit");
-        return;
+// ------------------------------------------------------------------ Steam
+
+/// Jeu Steam en cours selon Steam lui-même (0 ou absent = aucun).
+#[cfg(windows)]
+fn steam_running_appid() -> Option<u32> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Valve\Steam")
+        .ok()?;
+    let id: u32 = key.get_value("RunningAppID").ok()?;
+    (id != 0).then_some(id)
+}
+
+/// Sous Linux, Steam écrit son « registre » dans ~/.steam/registry.vdf.
+#[cfg(not(windows))]
+fn steam_running_appid() -> Option<u32> {
+    let home = dirs::home_dir()?;
+    for f in [
+        home.join(".steam/registry.vdf"),
+        home.join(".var/app/com.valvesoftware.Steam/.steam/registry.vdf"),
+    ] {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let v = crate::scan::vdf::parse(&text);
+        let id = ["Registry", "HKCU", "Software", "Valve", "Steam"]
+            .iter()
+            .try_fold(&v, |node, key| node.get(key))
+            .and_then(|steam| steam.str("RunningAppID"))
+            .and_then(|s| s.parse::<u32>().ok());
+        if let Some(id) = id.filter(|id| *id != 0) {
+            return Some(id);
+        }
     }
+    None
+}
+
+/// Commande « steam -shutdown » (fermeture propre).
+fn steam_shutdown_command() -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        let exe = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Valve\Steam")
+            .and_then(|k| k.get_value::<String, _>("SteamExe"))
+            .unwrap_or_else(|_| r"C:\Program Files (x86)\Steam\steam.exe".into());
+        let mut c = std::process::Command::new(exe);
+        c.arg("-shutdown");
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = std::process::Command::new("steam");
+        c.arg("-shutdown");
+        c
+    }
+}
+
+/// Attend jusqu'à `timeout` que le launcher disparaisse.
+fn wait_launcher_gone(source: Source, timeout: Duration) -> bool {
+    let Ok(mut sys) = System::new() else {
+        return false;
+    };
+    let end = Instant::now() + timeout;
+    loop {
+        refresh(&mut sys);
+        if !launcher_running(&sys, source) {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+    }
+}
+
+fn kill_processes(names: &[&str]) {
     let Ok(mut sys) = System::new() else { return };
     refresh(&mut sys);
     for p in sys.processes().values() {
-        if is_launcher_process(&p.name().to_string_lossy(), source) {
+        let n = p.name().to_string_lossy();
+        if names.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
             p.kill();
         }
     }
+}
+
+/// Ferme le launcher et vérifie qu'il est bien fermé.
+/// Steam : d'abord une fermeture propre (synchro cloud), puis plus ferme si besoin.
+pub fn close_launcher(source: Source) -> bool {
+    let log = |m: &str| config::log(format!("fermeture de {} : {m}", source.label()));
+    if source == Source::Steam {
+        let _ = open::that_detached("steam://exit");
+        if wait_launcher_gone(source, Duration::from_secs(20)) {
+            log("ok (steam://exit)");
+            return true;
+        }
+        log("steam://exit sans effet, essai de « steam -shutdown »");
+        if let Ok(mut child) = steam_shutdown_command().spawn() {
+            std::thread::spawn(move || child.wait());
+        }
+        if wait_launcher_gone(source, Duration::from_secs(20)) {
+            log("ok (-shutdown)");
+            return true;
+        }
+        log("toujours ouvert, arrêt forcé");
+        kill_processes(&["steam.exe", "steam", "steamwebhelper.exe", "steamwebhelper"]);
+    } else {
+        kill_processes(source.launcher_processes());
+    }
+    let ok = wait_launcher_gone(source, Duration::from_secs(8));
+    log(if ok { "ok" } else { "échec" });
+    ok
 }
 
 #[cfg(test)]
@@ -355,28 +518,34 @@ mod tests {
             .collect()
     }
 
-    /// Partie complète puis fermeture du launcher après le délai : `cargo test -- --ignored`.
+    #[cfg(unix)]
+    fn lancer(nom: &str, duree: u32, opts: RunOptions) -> Vec<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        launch(
+            faux_jeu(nom, duree),
+            opts,
+            Arc::new(Control::default()),
+            tx,
+            eframe::egui::Context::default(),
+        );
+        noms(rx)
+    }
+
+    /// Partie complète puis fermeture du launcher (déjà ouvert) : `cargo test -- --ignored`.
     #[test]
     #[ignore]
     #[cfg(unix)]
     fn partie_puis_fermeture_du_launcher() {
         let mut launcher = faux_launcher();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let opts = RunOptions {
-            close_launcher: true,
-            close_delay_secs: 2,
-            only_if_started_by_us: false,
-        };
-        let control = Arc::new(Control::default());
-        launch(
-            faux_jeu("partie", 5),
-            opts,
-            control,
-            tx,
-            eframe::egui::Context::default(),
+        let ev = lancer(
+            "partie",
+            5,
+            RunOptions {
+                close_launcher: true,
+                close_delay_secs: 2,
+                only_if_started_by_us: false,
+            },
         );
-        let ev = noms(rx);
-        println!("{ev:?}");
         assert_eq!(
             ev,
             [
@@ -390,6 +559,27 @@ mod tests {
         assert!(launcher.wait().map(|s| !s.success()).unwrap_or(false));
     }
 
+    /// Les raisons de garder le launcher ouvert sont bien distinguées.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn raisons_de_garder_le_launcher() {
+        let opts = |close, only| RunOptions {
+            close_launcher: close,
+            close_delay_secs: 1,
+            only_if_started_by_us: only,
+        };
+        let mut launcher = faux_launcher();
+        let ev = lancer("desactive", 3, opts(false, false));
+        assert_eq!(ev.last().unwrap(), "Finished:LauncherKept(Disabled)");
+        let ev = lancer("deja", 3, opts(true, true));
+        assert_eq!(ev.last().unwrap(), "Finished:LauncherKept(AlreadyOpen)");
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        let ev = lancer("absent", 3, opts(true, false));
+        assert_eq!(ev.last().unwrap(), "Finished:LauncherKept(NotRunning)");
+    }
+
     /// « Garder le launcher ouvert » pendant le compte à rebours.
     #[test]
     #[ignore]
@@ -397,15 +587,14 @@ mod tests {
     fn garder_le_launcher_ouvert() {
         let mut launcher = faux_launcher();
         let (tx, rx) = std::sync::mpsc::channel();
-        let opts = RunOptions {
-            close_launcher: true,
-            close_delay_secs: 30,
-            only_if_started_by_us: false,
-        };
         let control = Arc::new(Control::default());
         launch(
             faux_jeu("garder", 3),
-            opts,
+            RunOptions {
+                close_launcher: true,
+                close_delay_secs: 30,
+                only_if_started_by_us: false,
+            },
             control.clone(),
             tx,
             eframe::egui::Context::default(),
@@ -417,10 +606,23 @@ mod tests {
             }
             ev.push(format!("{e:?}"));
         }
-        assert!(ev.last().unwrap().contains("LauncherKept"));
-        // Le faux launcher tourne toujours.
+        assert!(ev.last().unwrap().contains("UserChoice"));
         assert!(launcher.try_wait().unwrap().is_none());
         let _ = launcher.kill();
+    }
+
+    /// Steam qui ignore steam://exit et -shutdown : on finit par l'arrêter de force.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "linux")]
+    fn fermeture_steam_forcee() {
+        let fake = std::env::temp_dir().join("playnow-faux-steam");
+        std::fs::create_dir_all(&fake).unwrap();
+        let bin = fake.join("steam");
+        let _ = std::fs::copy("/bin/sleep", &bin);
+        let mut steam = std::process::Command::new(&bin).arg("300").spawn().unwrap();
+        assert!(close_launcher(Source::Steam));
+        assert!(steam.wait().map(|s| !s.success()).unwrap_or(false));
     }
 
     #[test]

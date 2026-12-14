@@ -3,15 +3,16 @@
 //! Trois vues :
 //! - **Bibliothèque** : barre latérale des sources, grille de jaquettes, bandeau « partie en cours » ;
 //! - **Paramètres** : l'application (général, lancement des jeux, apparence, jaquettes, à propos) ;
-//! - **Intégrations** : un écran par launcher + SteamGridDB.
+//! - **Intégrations** : un écran par launcher.
 
 use crate::autostart;
-use crate::config::{self, CoverFormat, GameStartAction, Settings, Theme};
+use crate::config::{self, CoverFormat, GameStartAction, Settings};
 use crate::covers::{self, Candidate, CoverJob, CoverResult, SearchParams};
 use crate::model::{Game, Source, now_unix};
-use crate::runner::{self, Control, Outcome, RunEvent, RunOptions};
+use crate::runner::{self, Control, KeepReason, Outcome, RunEvent, RunOptions};
 use crate::scan;
 use crate::textures::CoverTextures;
+use crate::theme::{self, ThemeColor, ThemeMode, p};
 use crate::tray::{RecentGame, Tray, TrayCommand};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -24,19 +25,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-
-// Palette (thème sombre)
-const BG: Color32 = Color32::from_rgb(16, 18, 24);
-const PANEL: Color32 = Color32::from_rgb(22, 25, 33);
-const CARD: Color32 = Color32::from_rgb(32, 36, 47);
-const SECTION: Color32 = Color32::from_rgb(26, 29, 38);
-const ACCENT: Color32 = Color32::from_rgb(88, 166, 255);
-const TEXT: Color32 = Color32::from_rgb(230, 233, 240);
-const MUTED: Color32 = Color32::from_rgb(140, 147, 163);
-const GREEN: Color32 = Color32::from_rgb(60, 200, 120);
-const ORANGE: Color32 = Color32::from_rgb(255, 170, 60);
-const RED: Color32 = Color32::from_rgb(255, 120, 110);
-const RADIUS: u8 = 10;
 
 // ------------------------------------------------------------------ états
 
@@ -83,16 +71,10 @@ impl SettingsPage {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum IntegrationPage {
-    Launcher(Source),
-    SteamGridDb,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Library,
     Settings(SettingsPage),
-    Integrations(IntegrationPage),
+    Integrations(Source),
 }
 
 /// Étape d'une partie, telle qu'affichée.
@@ -179,6 +161,9 @@ pub struct PlayNowApp {
     tray_tx: Sender<TrayCommand>,
     tray_rx: Receiver<TrayCommand>,
     window_hidden: bool,
+    window_minimized: bool,
+    /// Thème appliqué (couleur, sombre ?), pour suivre le thème du système.
+    applied_theme: Option<(ThemeColor, bool)>,
     /// La fenêtre a été cachée/réduite par PlayNow au lancement d'un jeu.
     hidden_for_game: bool,
     quitting: bool,
@@ -192,7 +177,8 @@ impl PlayNowApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let settings = config::load_settings();
-        apply_theme(&cc.egui_ctx, settings.theme);
+        let dark = theme::resolve_dark(&cc.egui_ctx, settings.theme_mode);
+        theme::apply(&cc.egui_ctx, settings.theme_color, dark);
 
         let (run_tx, run_rx) = channel();
         let (cover_res_tx, cover_rx) = channel();
@@ -220,6 +206,8 @@ impl PlayNowApp {
             tray_tx,
             tray_rx,
             window_hidden: start_hidden,
+            window_minimized: false,
+            applied_theme: None,
             hidden_for_game: false,
             quitting: false,
             picker: None,
@@ -328,7 +316,6 @@ impl PlayNowApp {
             query: query.unwrap_or_else(|| game.name.clone()),
             steam_appid: game.steam_appid,
             format: self.settings.cover_format,
-            sgdb_key: self.settings.sgdb_key.trim().to_string(),
             web_search: self.settings.web_search,
         }
     }
@@ -392,6 +379,13 @@ impl PlayNowApp {
         while let Ok(cmd) = self.tray_rx.try_recv() {
             match cmd {
                 TrayCommand::Show => self.show_window(),
+                TrayCommand::Toggle => {
+                    if self.window_hidden || self.window_minimized {
+                        self.show_window();
+                    } else {
+                        self.hide_window();
+                    }
+                }
                 TrayCommand::Launch(id) => self.apply(Action::Launch(id)),
                 TrayCommand::Quit => {
                     self.quitting = true;
@@ -474,9 +468,30 @@ impl PlayNowApp {
                         NoticeKind::Success,
                         format!("Partie terminée : {name}{played}. {launcher} a été fermé."),
                     ),
-                    Outcome::LauncherKept => self.notify(
-                        NoticeKind::Success,
-                        format!("Partie terminée : {name}{played}."),
+                    Outcome::LauncherKept(reason) => {
+                        let why = match reason {
+                            KeepReason::Disabled => format!(
+                                "{launcher} reste ouvert : fermeture automatique désactivée \
+                                 (Intégrations → {launcher})."
+                            ),
+                            KeepReason::AlreadyOpen => format!(
+                                "{launcher} reste ouvert : il était déjà ouvert avant le lancement \
+                                 (réglable dans Intégrations → {launcher})."
+                            ),
+                            KeepReason::NotRunning => String::new(),
+                            KeepReason::UserChoice => format!("{launcher} reste ouvert."),
+                        };
+                        self.notify(
+                            NoticeKind::Success,
+                            format!("Partie terminée : {name}{played}. {why}"),
+                        )
+                    }
+                    Outcome::CloseFailed => self.notify(
+                        NoticeKind::Error,
+                        format!(
+                            "Partie terminée : {name}{played}. {launcher} n'a pas pu être fermé \
+                             (détails dans le journal, Paramètres → À propos)."
+                        ),
                     ),
                     Outcome::Stopped => {
                         self.notify(NoticeKind::Info, format!("Suivi de {name} arrêté{played}."))
@@ -702,9 +717,6 @@ impl PlayNowApp {
             self.auto_tried.clear();
             self.queue_auto_covers();
         }
-        if old.theme != new.theme {
-            apply_theme(&self.ctx, new.theme);
-        }
         let enabled = |s: &Settings| Source::ALL.map(|src| s.integration(src).enabled);
         if enabled(&old) != enabled(&new) {
             self.start_scan();
@@ -751,8 +763,13 @@ impl PlayNowApp {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
             let logo = ui.add(
-                egui::Label::new(RichText::new("▶ PlayNow").size(22.0).strong().color(ACCENT))
-                    .sense(Sense::click()),
+                egui::Label::new(
+                    RichText::new("▶ PlayNow")
+                        .size(22.0)
+                        .strong()
+                        .color(p().accent),
+                )
+                .sense(Sense::click()),
             );
             if logo.clicked() {
                 self.view = View::Library;
@@ -784,7 +801,7 @@ impl PlayNowApp {
                     self.view = if in_integrations {
                         View::Library
                     } else {
-                        View::Integrations(IntegrationPage::Launcher(first_available()))
+                        View::Integrations(first_available())
                     };
                 }
                 let in_settings = matches!(self.view, View::Settings(_));
@@ -801,6 +818,16 @@ impl PlayNowApp {
                         View::Settings(SettingsPage::General)
                     };
                 }
+                if ui
+                    .add(egui::Button::selectable(
+                        self.view == View::Library,
+                        RichText::new("📚 Bibliothèque").size(15.0),
+                    ))
+                    .clicked()
+                {
+                    self.view = View::Library;
+                }
+                ui.add_space(10.0);
                 let scanning = self.scan_rx.is_some();
                 let refresh = ui
                     .add_enabled(
@@ -831,7 +858,7 @@ impl PlayNowApp {
                             );
                             ui.selectable_value(&mut self.sort, Sort::Playtime, "Temps de jeu");
                         });
-                    ui.label(RichText::new("Tri").color(MUTED));
+                    ui.label(RichText::new("Tri").color(p().muted));
                 }
             });
         });
@@ -844,33 +871,25 @@ impl PlayNowApp {
         match self.view {
             View::Library => self.sidebar_library(ui),
             View::Settings(current) => {
-                back_link(ui, &mut self.view);
                 side_title(ui, "PARAMÈTRES");
                 for page in SettingsPage::ALL {
-                    if sidebar_item(ui, current == page, page.label(), None, ACCENT).clicked() {
+                    if sidebar_item(ui, current == page, page.label(), None, p().accent).clicked() {
                         self.view = View::Settings(page);
                     }
                 }
             }
             View::Integrations(current) => {
-                back_link(ui, &mut self.view);
                 side_title(ui, "LAUNCHERS");
                 for s in Source::ALL.into_iter().filter(|s| s.available()) {
-                    let page = IntegrationPage::Launcher(s);
+                    let page = s;
                     let color = if self.settings.integration(s).enabled {
                         s.color()
                     } else {
-                        MUTED
+                        p().muted
                     };
                     if sidebar_item(ui, current == page, s.label(), None, color).clicked() {
                         self.view = View::Integrations(page);
                     }
-                }
-                ui.add_space(14.0);
-                side_title(ui, "JAQUETTES");
-                let page = IntegrationPage::SteamGridDb;
-                if sidebar_item(ui, current == page, "SteamGridDB", None, ACCENT).clicked() {
-                    self.view = View::Integrations(page);
                 }
             }
         }
@@ -889,7 +908,7 @@ impl PlayNowApp {
             self.filter == Filter::All,
             "Tous les jeux",
             Some(total),
-            ACCENT,
+            p().accent,
         )
         .clicked()
         {
@@ -900,7 +919,7 @@ impl PlayNowApp {
             self.filter == Filter::Recent,
             "Récents",
             Some(recent.min(24)),
-            MUTED,
+            p().muted,
         )
         .clicked()
         {
@@ -919,7 +938,7 @@ impl PlayNowApp {
             }
         }
         if self.games.is_empty() && self.scan_rx.is_none() {
-            ui.label(RichText::new("Aucune source active.").color(MUTED));
+            ui.label(RichText::new("Aucune source active.").color(p().muted));
         }
     }
 
@@ -936,7 +955,7 @@ impl PlayNowApp {
                 .and_then(|p| self.textures.borrow_mut().get(&p).cloned());
 
             egui::Frame::new()
-                .fill(SECTION)
+                .fill(p().section)
                 .corner_radius(CornerRadius::same(12))
                 .stroke(Stroke::new(1.0, phase_color(s.phase).gamma_multiply(0.6)))
                 .inner_margin(egui::Margin::same(10))
@@ -948,13 +967,13 @@ impl PlayNowApp {
                         match &cover {
                             Some(t) => paint_texture(ui, r, t, 6),
                             None => {
-                                ui.painter().rect_filled(r, CornerRadius::same(6), CARD);
+                                ui.painter().rect_filled(r, CornerRadius::same(6), p().card);
                             }
                         }
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
                             ui.add_space(4.0);
-                            ui.label(RichText::new(&s.name).size(17.0).strong().color(TEXT));
+                            ui.label(RichText::new(&s.name).size(17.0).strong().color(p().text));
                             ui.horizontal(|ui| {
                                 let (text, color) = phase_text(s);
                                 if matches!(s.phase, Phase::Waiting | Phase::Ended) {
@@ -972,7 +991,7 @@ impl PlayNowApp {
                                         s.source.label()
                                     ))
                                     .size(12.0)
-                                    .color(MUTED),
+                                    .color(p().muted),
                                 );
                             }
                         });
@@ -1029,7 +1048,7 @@ impl PlayNowApp {
                         ui.add(
                             egui::ProgressBar::new(1.0 - left / total)
                                 .desired_height(4.0)
-                                .fill(ORANGE),
+                                .fill(p().orange),
                         );
                     }
                 });
@@ -1051,7 +1070,7 @@ impl PlayNowApp {
                     "Aucun jeu trouvé.\nInstalle des jeux avec un launcher pris en charge, \
                      vérifie les Intégrations, puis clique sur « Actualiser »."
                 };
-                ui.label(RichText::new(msg).size(16.0).color(MUTED));
+                ui.label(RichText::new(msg).size(16.0).color(p().muted));
             });
             return actions;
         }
@@ -1076,13 +1095,13 @@ impl PlayNowApp {
                     f => {
                         let list = self.visible(f);
                         let (title, color) = match f {
-                            Filter::All => ("Résultats".to_string(), ACCENT),
-                            Filter::Recent => ("Joués récemment".to_string(), ACCENT),
+                            Filter::All => ("Résultats".to_string(), p().accent),
+                            Filter::Recent => ("Joués récemment".to_string(), p().accent),
                             Filter::Source(s) => (s.label().to_string(), s.color()),
                         };
                         section_title(ui, &title, Some(list.len()), color);
                         if list.is_empty() {
-                            ui.label(RichText::new("Aucun jeu.").color(MUTED));
+                            ui.label(RichText::new("Aucun jeu.").color(p().muted));
                         }
                         self.grid(ui, &list, &mut actions);
                     }
@@ -1118,17 +1137,17 @@ impl PlayNowApp {
         // Ombre légère.
         painter.rect_filled(
             cover.translate(vec2(0.0, 4.0 + lift)),
-            CornerRadius::same(RADIUS),
-            Color32::from_black_alpha((60.0 + 60.0 * anim) as u8),
+            CornerRadius::same(p().radius),
+            Color32::from_black_alpha(((if p().dark { 60.0 } else { 18.0 }) * (1.0 + anim)) as u8),
         );
 
         // Jaquette (chargée en arrière-plan), sinon carte avec le nom.
         let mut textures = self.textures.borrow_mut();
         match &game.cover {
-            Some(p) => match textures.get(p).cloned() {
-                Some(t) => paint_texture(ui, cover, &t, RADIUS),
-                None if textures.is_loading(p) => {
-                    painter.rect_filled(cover, CornerRadius::same(RADIUS), CARD);
+            Some(path) => match textures.get(path).cloned() {
+                Some(t) => paint_texture(ui, cover, &t, p().radius),
+                None if textures.is_loading(path) => {
+                    painter.rect_filled(cover, CornerRadius::same(p().radius), p().card);
                 }
                 None => placeholder(ui, cover, game),
             },
@@ -1139,7 +1158,7 @@ impl PlayNowApp {
             let c = cover.right_bottom() - vec2(14.0, 14.0);
             egui::Spinner::new()
                 .size(14.0)
-                .color(MUTED)
+                .color(p().muted)
                 .paint_at(ui, Rect::from_center_size(c, vec2(14.0, 14.0)));
         }
 
@@ -1147,13 +1166,13 @@ impl PlayNowApp {
         if let Some(s) = session {
             painter.rect_filled(
                 cover,
-                CornerRadius::same(RADIUS),
+                CornerRadius::same(p().radius),
                 Color32::from_black_alpha(140),
             );
             let (label, color) = match s.phase {
-                Phase::Waiting => ("LANCEMENT…", ACCENT),
-                Phase::Playing => ("EN COURS", GREEN),
-                Phase::Ended | Phase::Closing => ("TERMINÉ", ORANGE),
+                Phase::Waiting => ("LANCEMENT…", p().accent),
+                Phase::Playing => ("EN COURS", p().green),
+                Phase::Ended | Phase::Closing => ("TERMINÉ", p().orange),
             };
             badge(painter, cover.left_top() + vec2(8.0, 8.0), label, color);
             match s.phase {
@@ -1174,36 +1193,40 @@ impl PlayNowApp {
                         Align2::CENTER_CENTER,
                         clock(secs),
                         FontId::monospace(20.0),
-                        TEXT,
+                        p().text,
                     );
                 }
             }
         } else if hovered {
             painter.rect_filled(
                 cover,
-                CornerRadius::same(RADIUS),
+                CornerRadius::same(p().radius),
                 Color32::from_black_alpha((110.0 * anim) as u8),
             );
             play_button(painter, cover.center(), 28.0 * (0.85 + 0.15 * anim));
         }
         let border = match session.map(|s| s.phase) {
             Some(p) => Stroke::new(2.0, phase_color(p)),
-            None if hovered => Stroke::new(2.0, ACCENT),
+            None if hovered => Stroke::new(2.0, p().accent),
             None => Stroke::new(1.0, Color32::from_white_alpha(14)),
         };
         painter.rect_stroke(
             cover,
-            CornerRadius::same(RADIUS),
+            CornerRadius::same(p().radius),
             border,
             StrokeKind::Inside,
         );
 
         // Nom + source.
         let mut job =
-            LayoutJob::simple_singleline(game.name.clone(), FontId::proportional(14.0), TEXT);
+            LayoutJob::simple_singleline(game.name.clone(), FontId::proportional(14.0), p().text);
         job.wrap = TextWrapping::truncate_at_width(w);
         let galley = painter.layout_job(job);
-        painter.galley(Pos2::new(rect.left(), rect.top() + h + 8.0), galley, TEXT);
+        painter.galley(
+            Pos2::new(rect.left(), rect.top() + h + 8.0),
+            galley,
+            p().text,
+        );
         painter.circle_filled(
             Pos2::new(rect.left() + 4.0, rect.top() + h + 33.0),
             3.5,
@@ -1214,7 +1237,7 @@ impl PlayNowApp {
             Align2::LEFT_CENTER,
             game.source.label(),
             FontId::proportional(12.0),
-            MUTED,
+            p().muted,
         );
 
         if resp.clicked() {
@@ -1226,7 +1249,11 @@ impl PlayNowApp {
         resp.context_menu(|ui| {
             ui.set_min_width(230.0);
             ui.label(RichText::new(&game.name).strong());
-            ui.label(RichText::new(game_tooltip(game)).size(12.0).color(MUTED));
+            ui.label(
+                RichText::new(game_tooltip(game))
+                    .size(12.0)
+                    .color(p().muted),
+            );
             ui.separator();
             if session.is_some() {
                 if ui.button("⏹  Arrêter le suivi").clicked() {
@@ -1286,7 +1313,9 @@ impl PlayNowApp {
                     if ui.button("🔍 Rechercher").clicked() {
                         search = true;
                     }
-                    ui.label(RichText::new(format!("Format : {}", format.label())).color(MUTED));
+                    ui.label(
+                        RichText::new(format!("Format : {}", format.label())).color(p().muted),
+                    );
                 });
                 ui.add_space(8.0);
 
@@ -1300,7 +1329,7 @@ impl PlayNowApp {
                                 ui.label("Recherche en cours…");
                             });
                         } else if let Some(err) = &picker.error {
-                            ui.label(RichText::new(err).color(RED));
+                            ui.label(RichText::new(err).color(p().red));
                         }
                         let tw = 120.0;
                         let th = (tw * format.aspect()).round();
@@ -1310,14 +1339,15 @@ impl PlayNowApp {
                                 let (rect, resp) =
                                     ui.allocate_exact_size(vec2(tw, th), Sense::click());
                                 if ui.is_rect_visible(rect) {
-                                    ui.painter().rect_filled(rect, CornerRadius::same(8), CARD);
+                                    ui.painter()
+                                        .rect_filled(rect, CornerRadius::same(8), p().card);
                                     egui::Image::new(c.thumb.as_str())
                                         .corner_radius(CornerRadius::same(8))
                                         .maintain_aspect_ratio(false)
                                         .show_loading_spinner(true)
                                         .paint_at(ui, rect);
                                     let stroke = if resp.hovered() {
-                                        Stroke::new(2.0, ACCENT)
+                                        Stroke::new(2.0, p().accent)
                                     } else if i == 0 {
                                         Stroke::new(1.0, Color32::from_white_alpha(60))
                                     } else {
@@ -1329,10 +1359,14 @@ impl PlayNowApp {
                                         stroke,
                                         StrokeKind::Inside,
                                     );
+                                    let label = match c.size {
+                                        Some((w, h)) => format!("{} · {w}×{h}", c.origin),
+                                        None => c.origin.to_string(),
+                                    };
                                     badge(
                                         ui.painter(),
                                         rect.left_bottom() + vec2(5.0, -22.0),
-                                        c.origin,
+                                        &label,
                                         Color32::from_black_alpha(170),
                                     );
                                 }
@@ -1354,7 +1388,7 @@ impl PlayNowApp {
                             ui.label(
                                 RichText::new(picker.notes.join(" · "))
                                     .size(11.0)
-                                    .color(MUTED),
+                                    .color(p().muted),
                             );
                         }
                     });
@@ -1383,7 +1417,7 @@ impl PlayNowApp {
                         "Astuce : tu peux aussi glisser-déposer une image sur cette fenêtre.",
                     )
                     .size(12.0)
-                    .color(MUTED),
+                    .color(p().muted),
                 );
             });
 
@@ -1468,7 +1502,7 @@ impl PlayNowApp {
                             RichText::new(
                                 "L'icône n'a pas pu être créée sur ce bureau (sous GNOME, il faut l'extension « AppIndicator »).",
                             )
-                            .color(ORANGE)
+                            .color(p().orange)
                             .size(12.0),
                         );
                     }
@@ -1507,18 +1541,31 @@ impl PlayNowApp {
                 });
             }
             SettingsPage::Appearance => {
-                group(ui, "Thème", |ui| {
+                group(ui, "Mode", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Thème :");
-                        egui::ComboBox::from_id_salt("theme")
-                            .selected_text(s.theme.label())
-                            .show_ui(ui, |ui| {
-                                for t in Theme::ALL {
-                                    ui.selectable_value(&mut s.theme, t, t.label());
-                                }
-                            });
+                        for m in ThemeMode::ALL {
+                            ui.selectable_value(&mut s.theme_mode, m, m.label());
+                        }
                     });
-                    hint(ui, "D'autres thèmes arriveront dans une prochaine version.");
+                    hint(
+                        ui,
+                        "« Système » suit le réglage clair / sombre de Windows ou de ton bureau Linux.",
+                    );
+                });
+                group(ui, "Couleur", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        for c in ThemeColor::ALL {
+                            if color_swatch(ui, c, s.theme_color == c).clicked() {
+                                s.theme_color = c;
+                            }
+                        }
+                    });
+                    hint(
+                        ui,
+                        "La couleur change toute l'ambiance : fonds, panneaux, cartes et accents. \
+                         « Steam » reprend les couleurs du client Steam (dans l'esprit du thème Helium de Playnite).",
+                    );
                 });
                 group(ui, "Bibliothèque", |ui| {
                     ui.horizontal(|ui| {
@@ -1557,10 +1604,10 @@ impl PlayNowApp {
                     );
                     hint(
                         ui,
-                        "Ordre de recherche : image officielle Steam (jeux Steam), puis la boutique Steam \
-                         par nom (jeux Epic, GOG…), puis SteamGridDB si une clé est configurée, puis une \
-                         recherche d'images « nom du jeu cover » au format choisi. La première image \
-                         trouvée est appliquée.",
+                        "Comme Playnite, sans clé ni compte. Ordre : jaquette du client Steam (sur ton disque), \
+                         image officielle de la boutique Steam (aussi pour les jeux Epic, GOG… présents sur Steam), \
+                         puis recherche d'images « nom du jeu cover » (DuckDuckGo, Bing en secours). \
+                         Les images qui ont déjà la bonne forme passent en premier ; sinon l'image est recadrée.",
                     );
                 });
                 group(ui, "Actions", |ui| {
@@ -1602,19 +1649,33 @@ impl PlayNowApp {
                     ui.label(
                         RichText::new(config::data_dir().display().to_string())
                             .monospace()
-                            .color(MUTED),
+                            .color(p().muted),
                     );
-                    if ui.button("📁 Ouvrir le dossier").clicked() {
-                        let _ = open::that_detached(config::data_dir());
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("📁 Ouvrir le dossier").clicked() {
+                            let _ = open::that_detached(config::data_dir());
+                        }
+                        if ui
+                            .button("📄 Ouvrir le journal")
+                            .on_hover_text(
+                                "Détail des lancements (jeu repéré, launcher fermé…) et des jaquettes introuvables.",
+                            )
+                            .clicked()
+                        {
+                            if !config::log_path().exists() {
+                                config::log("journal créé");
+                            }
+                            let _ = open::that_detached(config::log_path());
+                        }
+                    });
                 });
             }
         }
     }
 
-    fn integrations_view(&mut self, ui: &mut egui::Ui, page: IntegrationPage) {
-        match page {
-            IntegrationPage::Launcher(source) => {
+    fn integrations_view(&mut self, ui: &mut egui::Ui, source: Source) {
+        {
+            {
                 let count = self.games.iter().filter(|g| g.source == source).count();
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(6.0, 26.0), Sense::hover());
@@ -1624,10 +1685,10 @@ impl PlayNowApp {
                         RichText::new(source.label())
                             .size(24.0)
                             .strong()
-                            .color(TEXT),
+                            .color(p().text),
                     );
                 });
-                ui.label(RichText::new(source.description()).color(MUTED));
+                ui.label(RichText::new(source.description()).color(p().muted));
                 ui.add_space(12.0);
 
                 let integ = self.settings.integration_mut(source);
@@ -1675,40 +1736,6 @@ impl PlayNowApp {
                     });
                 });
             }
-            IntegrationPage::SteamGridDb => {
-                page_title(ui, "SteamGridDB");
-                ui.label(
-                    RichText::new(
-                        "Base de jaquettes faites par la communauté. Facultative : sans clé, PlayNow \
-                         utilise Steam et la recherche d'images sur Internet.",
-                    )
-                    .color(MUTED),
-                );
-                ui.add_space(12.0);
-                let mut key_done = false;
-                group(ui, "Clé API", |ui| {
-                    ui.horizontal(|ui| {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.sgdb_key)
-                                .password(true)
-                                .hint_text("colle ta clé ici")
-                                .desired_width(320.0),
-                        );
-                        key_done = r.lost_focus() && !self.settings.sgdb_key.trim().is_empty();
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Clé gratuite :").size(12.0).color(MUTED));
-                        ui.hyperlink_to(
-                            RichText::new("steamgriddb.com → Préférences → API").size(12.0),
-                            "https://www.steamgriddb.com/profile/preferences/api",
-                        );
-                    });
-                });
-                if key_done {
-                    self.auto_tried.clear();
-                    self.queue_auto_covers();
-                }
-            }
         }
     }
 
@@ -1716,9 +1743,9 @@ impl PlayNowApp {
         ui.horizontal_centered(|ui| {
             if let Some(n) = &self.notice {
                 let color = match n.kind {
-                    NoticeKind::Info => MUTED,
-                    NoticeKind::Success => GREEN,
-                    NoticeKind::Error => RED,
+                    NoticeKind::Info => p().muted,
+                    NoticeKind::Success => p().green,
+                    NoticeKind::Error => p().red,
                 };
                 ui.label(RichText::new(&n.text).size(12.5).color(color));
                 if ui.small_button("✕").clicked() {
@@ -1728,7 +1755,7 @@ impl PlayNowApp {
                 ui.label(
                     RichText::new("Recherche des jeux installés…")
                         .size(12.5)
-                        .color(MUTED),
+                        .color(p().muted),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1737,7 +1764,7 @@ impl PlayNowApp {
                 if covers_left > 0 {
                     text = format!("{covers_left} jaquette(s) en recherche · {text}");
                 }
-                ui.label(RichText::new(text).size(12.0).color(MUTED));
+                ui.label(RichText::new(text).size(12.0).color(p().muted));
             });
         });
     }
@@ -1747,7 +1774,18 @@ impl eframe::App for PlayNowApp {
     /// Appelé aussi quand la fenêtre est cachée : les événements des parties
     /// et de la zone de notification sont traités même sans affichage.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.window_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         self.poll_background();
+
+        // Thème : réappliqué si le réglage ou le mode clair/sombre du système change.
+        let wanted = (
+            self.settings.theme_color,
+            theme::resolve_dark(ctx, self.settings.theme_mode),
+        );
+        if self.applied_theme != Some(wanted) {
+            theme::apply(ctx, wanted.0, wanted.1);
+            self.applied_theme = Some(wanted);
+        }
 
         // Fermer la fenêtre = la cacher, si c'est réglé ainsi.
         if ctx.input(|i| i.viewport().close_requested())
@@ -1774,7 +1812,7 @@ impl eframe::App for PlayNowApp {
             .exact_size(56.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(p().panel)
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| self.top_bar(ui));
@@ -1783,7 +1821,7 @@ impl eframe::App for PlayNowApp {
             .exact_size(28.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(p().panel)
                     .inner_margin(egui::Margin::symmetric(14, 4)),
             )
             .show(ui, |ui| self.status_bar(ui));
@@ -1792,7 +1830,7 @@ impl eframe::App for PlayNowApp {
             .exact_size(210.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL)
+                    .fill(p().panel)
                     .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(ui, |ui| self.sidebar(ui));
@@ -1801,7 +1839,7 @@ impl eframe::App for PlayNowApp {
         let actions = egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(p().bg)
                     .inner_margin(egui::Margin::symmetric(24, 12)),
             )
             .show(ui, |ui| match view {
@@ -1838,11 +1876,11 @@ fn first_available() -> Source {
         .unwrap_or(Source::Steam)
 }
 
-fn phase_color(p: Phase) -> Color32 {
-    match p {
-        Phase::Waiting => ACCENT,
-        Phase::Playing => GREEN,
-        Phase::Ended | Phase::Closing => ORANGE,
+fn phase_color(phase: Phase) -> Color32 {
+    match phase {
+        Phase::Waiting => p().accent,
+        Phase::Playing => p().green,
+        Phase::Ended | Phase::Closing => p().orange,
     }
 }
 
@@ -1904,36 +1942,6 @@ fn game_tooltip(g: &Game) -> String {
 
 // ---------------------------------------------------------------- dessin
 
-fn apply_theme(ctx: &egui::Context, theme: Theme) {
-    match theme {
-        Theme::Sombre => {
-            let mut v = egui::Visuals::dark();
-            v.panel_fill = PANEL;
-            v.window_fill = SECTION;
-            v.extreme_bg_color = Color32::from_rgb(12, 14, 19);
-            v.window_corner_radius = CornerRadius::same(12);
-            v.menu_corner_radius = CornerRadius::same(10);
-            v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
-            v.hyperlink_color = ACCENT;
-            for w in [
-                &mut v.widgets.inactive,
-                &mut v.widgets.hovered,
-                &mut v.widgets.active,
-                &mut v.widgets.open,
-            ] {
-                w.corner_radius = CornerRadius::same(8);
-            }
-            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(36, 40, 52);
-            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(46, 52, 68);
-            ctx.set_visuals(v);
-        }
-    }
-    ctx.global_style_mut(|s| {
-        s.spacing.button_padding = vec2(12.0, 6.0);
-        s.spacing.item_spacing = vec2(8.0, 7.0);
-    });
-}
-
 /// Peint une texture en mode « remplir » (recadrée au centre, coins arrondis).
 fn paint_texture(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius: u8) {
     let img = texture.resolution_vec2();
@@ -1965,23 +1973,23 @@ fn paint_texture(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius: u8)
 fn placeholder(ui: &egui::Ui, rect: Rect, game: &Game) {
     let painter = ui.painter();
     let tint = game.source.color().gamma_multiply(0.18);
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), CARD);
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), tint);
+    painter.rect_filled(rect, CornerRadius::same(p().radius), p().card);
+    painter.rect_filled(rect, CornerRadius::same(p().radius), tint);
     let mut job = LayoutJob::simple(
         game.name.clone(),
         FontId::proportional((rect.width() / 9.0).clamp(13.0, 20.0)),
-        TEXT,
+        p().text,
         rect.width() - 20.0,
     );
     job.halign = egui::Align::Center;
     job.wrap.max_rows = 5;
     let galley = painter.layout_job(job);
     let pos = Pos2::new(rect.center().x, rect.center().y - galley.size().y / 2.0);
-    painter.galley(pos, galley, TEXT);
+    painter.galley(pos, galley, p().text);
 }
 
 fn play_button(painter: &egui::Painter, c: Pos2, r: f32) {
-    painter.circle_filled(c, r, ACCENT);
+    painter.circle_filled(c, r, p().accent);
     let s = r * 0.45;
     let pts = vec![
         Pos2::new(c.x - s * 0.7, c.y - s),
@@ -1990,7 +1998,7 @@ fn play_button(painter: &egui::Painter, c: Pos2, r: f32) {
     ];
     painter.add(egui::Shape::convex_polygon(
         pts,
-        Color32::WHITE,
+        p().on_accent,
         Stroke::NONE,
     ));
 }
@@ -2007,28 +2015,28 @@ fn section_title(ui: &mut egui::Ui, title: &str, count: Option<usize>, color: Co
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
         ui.painter().rect_filled(r, CornerRadius::same(2), color);
-        ui.label(RichText::new(title).size(19.0).strong().color(TEXT));
+        ui.label(RichText::new(title).size(19.0).strong().color(p().text));
         if let Some(n) = count {
-            ui.label(RichText::new(n.to_string()).size(14.0).color(MUTED));
+            ui.label(RichText::new(n.to_string()).size(14.0).color(p().muted));
         }
     });
     ui.add_space(8.0);
 }
 
 fn page_title(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+    ui.label(RichText::new(title).size(24.0).strong().color(p().text));
     ui.add_space(10.0);
 }
 
 /// Bloc de réglages encadré, avec un titre.
 fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(SECTION)
+        .fill(p().section)
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width().min(720.0));
-            ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+            ui.label(RichText::new(title).size(15.0).strong().color(p().text));
             ui.add_space(4.0);
             add(ui);
         });
@@ -2036,19 +2044,59 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(MUTED));
+    ui.label(RichText::new(text).size(12.0).color(p().muted));
 }
 
 fn side_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.0).color(MUTED).strong());
+    ui.label(RichText::new(text).size(11.0).color(p().muted).strong());
     ui.add_space(6.0);
 }
 
-fn back_link(ui: &mut egui::Ui, view: &mut View) {
-    if sidebar_item(ui, false, "← Bibliothèque", None, MUTED).clicked() {
-        *view = View::Library;
-    }
-    ui.add_space(14.0);
+/// Aperçu cliquable d'une couleur de thème (fond + panneau + accent, dans le mode actuel).
+fn color_swatch(ui: &mut egui::Ui, color: ThemeColor, selected: bool) -> egui::Response {
+    let pal = theme::palette(color, p().dark);
+    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 86.0), Sense::click());
+    let painter = ui.painter();
+    let preview = Rect::from_min_size(rect.min, vec2(96.0, 58.0));
+    let r = CornerRadius::same(pal.radius.min(8));
+    painter.rect_filled(preview, r, pal.bg);
+    painter.rect_filled(
+        Rect::from_min_size(preview.min, vec2(26.0, preview.height())),
+        r,
+        pal.panel,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(preview.min + vec2(34.0, 10.0), vec2(22.0, 32.0)),
+        CornerRadius::same(3),
+        pal.card,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(preview.min + vec2(62.0, 10.0), vec2(22.0, 32.0)),
+        CornerRadius::same(3),
+        pal.card,
+    );
+    painter.circle_filled(preview.min + vec2(13.0, 14.0), 5.0, pal.accent);
+    painter.rect_filled(
+        Rect::from_min_size(preview.min + vec2(34.0, 46.0), vec2(50.0, 4.0)),
+        CornerRadius::same(2),
+        pal.accent,
+    );
+    let stroke = if selected {
+        Stroke::new(2.5, p().accent)
+    } else if resp.hovered() {
+        Stroke::new(1.5, p().muted)
+    } else {
+        Stroke::new(1.0, p().card)
+    };
+    painter.rect_stroke(preview, r, stroke, StrokeKind::Outside);
+    painter.text(
+        Pos2::new(rect.center().x, rect.bottom() - 12.0),
+        Align2::CENTER_CENTER,
+        color.label(),
+        FontId::proportional(13.0),
+        if selected { p().text } else { p().muted },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn sidebar_item(
@@ -2076,11 +2124,7 @@ fn sidebar_item(
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(15.0),
-        if selected {
-            TEXT
-        } else {
-            Color32::from_rgb(200, 204, 214)
-        },
+        p().text,
     );
     if let Some(count) = count {
         painter.text(
@@ -2088,7 +2132,7 @@ fn sidebar_item(
             Align2::RIGHT_CENTER,
             count.to_string(),
             FontId::proportional(13.0),
-            MUTED,
+            p().muted,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

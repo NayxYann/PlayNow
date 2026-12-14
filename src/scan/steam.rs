@@ -26,7 +26,8 @@ fn is_tool(appid: u32, name: &str) -> bool {
         || n.contains("steamworks common")
 }
 
-fn candidate_roots() -> Vec<PathBuf> {
+/// Dossiers d'installation possibles de Steam sur ce système.
+pub fn candidate_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
     #[cfg(windows)]

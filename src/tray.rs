@@ -4,11 +4,14 @@
 //! - Linux   : `ksni` (StatusNotifierItem via D-Bus) : KDE, XFCE, Cinnamon, et GNOME avec
 //!   l'extension « AppIndicator ». Aucune dépendance GTK.
 //!
-//! Menu : Afficher PlayNow · jeux récents · Quitter. Un clic sur l'icône réaffiche la fenêtre.
+//! Menu : Afficher PlayNow · jeux récents · Quitter.
+//! Un clic sur l'icône affiche la fenêtre ; un second clic la cache.
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
     Show,
+    /// Clic sur l'icône : affiche la fenêtre si elle est cachée, la cache sinon.
+    Toggle,
     Launch(String),
     Quit,
 }
@@ -85,19 +88,18 @@ mod imp {
                 ctx_menu.request_repaint();
             })));
             TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-                let show = matches!(
+                // Un simple clic gauche (relâché) bascule l'affichage.
+                // Le double-clic est ignoré : il produirait plusieurs bascules d'affilée.
+                let toggle = matches!(
                     e,
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } | TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
                     }
                 );
-                if show {
-                    let _ = tx.send(TrayCommand::Show);
+                if toggle {
+                    let _ = tx.send(TrayCommand::Toggle);
                     ctx.request_repaint();
                 }
             }));
@@ -164,7 +166,7 @@ mod imp {
                 .collect()
         }
         fn activate(&mut self, _x: i32, _y: i32) {
-            self.send(TrayCommand::Show);
+            self.send(TrayCommand::Toggle);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::StandardItem;

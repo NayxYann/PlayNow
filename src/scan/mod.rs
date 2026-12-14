@@ -13,6 +13,23 @@ mod lutris;
 mod steam;
 
 use crate::model::{Game, Source};
+use std::path::PathBuf;
+
+/// Dossiers Steam existants (bibliothèque locale des jaquettes, registre…).
+pub fn steam_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for r in steam::candidate_roots() {
+        let key = std::fs::canonicalize(&r).unwrap_or(r.clone());
+        if r.is_dir()
+            && !roots
+                .iter()
+                .any(|x| std::fs::canonicalize(x).unwrap_or(x.clone()) == key)
+        {
+            roots.push(r);
+        }
+    }
+    roots
+}
 
 /// Parcourt les launchers activés et disponibles sur ce système.
 pub fn scan_all(enabled: impl Fn(Source) -> bool) -> Vec<Game> {

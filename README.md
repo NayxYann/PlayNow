@@ -5,9 +5,10 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 - **Une seule bibliothèque** pour tous tes jeux installés (Steam, Epic, GOG, Heroic, Lutris).
 - **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
 - **Le launcher se ferme tout seul** quand tu quittes le jeu, après un délai réglable.
-- **Jaquettes automatiques sans configuration** : image officielle Steam, boutique Steam par nom, ou recherche d'images « nom du jeu cover » au bon format.
+- **Jaquettes automatiques sans configuration** : jaquette du client Steam, image officielle de la boutique Steam, ou recherche d'images « nom du jeu cover » comme Playnite.
 - **Rangement par source**, temps de jeu, jeux récents.
-- **Zone de notification** et **démarrage avec le système**.
+- **Zone de notification** (un clic affiche, un autre cache) et **démarrage avec le système**.
+- **Thèmes** : clair, sombre ou système × bleu, vert, rose, gris ou Steam.
 
 Écrit en Rust avec [egui](https://github.com/emilk/egui) : un seul exécutable, léger et rapide.
 
@@ -40,38 +41,47 @@ Un bandeau en haut de la bibliothèque, et un badge sur la jaquette, indiquent l
 | Fermeture du launcher | compte à rebours + barre de progression | Garder le launcher ouvert |
 | Fin | message dans la barre d'état (durée, launcher fermé ou non) | — |
 
+À la fin, la barre d'état dit toujours ce qui s'est passé pour le launcher : fermé, laissé ouvert (et pourquoi : réglage désactivé, déjà ouvert avant, bouton « Garder ouvert »), ou fermeture impossible.
+
+Pour repérer le jeu, PlayNow regarde les processus lancés depuis son dossier d'installation. Pour Steam, il demande aussi directement à Steam quel jeu tourne (`RunningAppID`). Steam est d'abord fermé proprement (`steam://exit`, puis `steam -shutdown`), et arrêté de force seulement s'il refuse. Chaque étape est notée dans le **journal** (*Paramètres → À propos → Ouvrir le journal*).
+
 Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notification** quand le jeu apparaît, puis **revient** à la fin de la partie. Le temps de jeu de chaque partie est ajouté au total du jeu.
 
 ### Jaquettes
 
-Par défaut, aucune clé n'est nécessaire. Ordre de recherche :
+Aucune clé ni compte n'est nécessaire. Ordre de recherche :
 
-1. **Jeu Steam** : image officielle Steam au format choisi.
-2. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté, pour ne pas se tromper de jeu.
-3. **SteamGridDB** : facultatif, avec une clé gratuite à saisir dans *Intégrations → SteamGridDB*.
-4. **Recherche d'images sur Internet** : *« nom du jeu cover »*, filtrée par forme (portrait, paysage, carré). La première image au bon format est appliquée, comme dans Playnite. Ce comportement se désactive dans *Paramètres → Jaquettes*.
+1. **Jeu Steam, sur ton disque** : PlayNow reprend la jaquette que le client Steam a déjà téléchargée (`Steam/appcache/librarycache`).
+2. **Jeu Steam, en ligne** : l'API publique de la boutique donne l'adresse exacte des images. C'est indispensable pour les jeux récents (ex. *Far Far West*), dont les images ont une adresse unique : les anciennes adresses « devinées » ne fonctionnent plus pour eux.
+3. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté.
+4. **Recherche d'images sur Internet, comme Playnite** : *« nom du jeu cover »* sur DuckDuckGo (Bing en secours), **sans filtre de format**. Les images qui ont déjà la bonne forme passent en premier, sinon l'image est recadrée. Ce comportement se désactive dans *Paramètres → Jaquettes*.
 
-Dans la fenêtre « Changer la jaquette », tu peux modifier la recherche, cliquer sur une autre proposition (chaque vignette indique sa source), coller un lien ou un chemin, ou **glisser-déposer** une image. Une jaquette choisie à la main n'est jamais remplacée automatiquement.
+Dans la fenêtre « Changer la jaquette », chaque vignette indique sa source et sa taille. Tu peux modifier la recherche, coller un lien ou un chemin, ou **glisser-déposer** une image. Une jaquette choisie à la main n'est jamais remplacée automatiquement. Les jaquettes introuvables sont notées dans le journal.
 
 ## Réglages
 
 Comme dans Playnite, ils sont séparés en deux zones.
 
+Les trois boutons en haut à droite (📚 Bibliothèque, ⚙ Paramètres, 🧩 Intégrations) permettent de passer d'une zone à l'autre en un clic.
+
 **⚙ Paramètres** (l'application) :
 - *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, fermer la fenêtre pour la cacher.
 - *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
-- *Apparence* : thème (un seul pour l'instant, la structure est prête pour en ajouter), taille et format des jaquettes.
+- *Apparence* : mode **Système / Clair / Sombre** et **couleur** (Bleu, Vert, Rose, Gris, Steam). La couleur change toute l'ambiance (fonds, panneaux, cartes, accents). *Steam* reprend les couleurs du client Steam, dans l'esprit du thème Helium de Playnite. On y règle aussi la taille et le format des jaquettes.
 - *Jaquettes* : recherche automatique, recherche web, re-télécharger.
-- *À propos* : version, dossier des données.
+- *À propos* : version, dossier des données, journal.
 
 **🧩 Intégrations** (un écran par launcher) :
 - importer ou non ses jeux ;
-- le fermer automatiquement après la partie ;
+- le fermer automatiquement après la partie (activé par défaut) ;
 - **délai avant fermeture en secondes**, 10 s par défaut, pour laisser la synchro cloud se terminer ;
-- ne le fermer que s'il n'était pas déjà ouvert avant ;
-- plus *SteamGridDB* (clé API).
+- ne le fermer que s'il n'était pas déjà ouvert avant (désactivé par défaut).
 
-### Zone de notification sous Linux
+### Zone de notification
+
+Un **clic** sur l'icône affiche PlayNow, un **second clic** le cache. Le **clic droit** ouvre le menu : Afficher, les 5 jeux récents, Quitter.
+
+#### Sous Linux
 
 PlayNow utilise le protocole *StatusNotifierItem*, sans GTK. Il est pris en charge nativement par KDE, XFCE, Cinnamon et Budgie. Sous **GNOME**, il faut l'extension [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/), déjà installée sur Ubuntu et Fedora. Si l'icône ne peut pas être créée, PlayNow le signale dans les paramètres et ne se cache jamais.
 
@@ -105,7 +115,7 @@ Diagnostic : `playnow --scan` affiche dans le terminal les jeux détectés et le
 - Windows : `%APPDATA%\PlayNow\`
 - Linux : `~/.local/share/PlayNow/`
 
-On y trouve `library.json` (bibliothèque, temps de jeu), `settings.json` (réglages) et `covers/` (jaquettes, réduites à 400×600 au maximum).
+On y trouve `library.json` (bibliothèque, temps de jeu), `settings.json` (réglages), `playnow.log` (journal) et `covers/` (jaquettes, réduites à 400×600 au maximum).
 
 ## Organisation du code
 
@@ -116,8 +126,9 @@ src/
 ├── model.rs       Game, Source, LaunchMethod
 ├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
 ├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
-├── covers.rs      recherche (Steam, boutique Steam, SteamGridDB, web) et cache des jaquettes
+├── covers.rs      recherche (cache Steam, boutique Steam, DuckDuckGo, Bing) et cache des jaquettes
 ├── textures.rs    chargement des jaquettes en mémoire graphique
+├── theme.rs       modes clair / sombre / système et palettes de couleurs
 ├── tray.rs        zone de notification (Windows : tray-icon, Linux : ksni)
 ├── autostart.rs   démarrage avec le système
 ├── icon.rs        icône de l'application, dessinée par le code
@@ -130,5 +141,5 @@ Pour ajouter un launcher : un fichier dans `scan/` qui renvoie des `Game`, une e
 
 ```bash
 cargo test                 # tests rapides
-cargo test -- --ignored    # simule des parties + la fermeture d'un faux launcher (Linux, ~15 s)
+cargo test -- --ignored --test-threads=1   # simule des parties et la fermeture de faux launchers (Linux, ~1 min 30)
 ```

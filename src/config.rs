@@ -5,9 +5,10 @@
 //!
 //! Les réglages sont séparés en deux familles, comme dans Playnite :
 //! - l'application elle-même (démarrage, fenêtre, apparence, jaquettes) ;
-//! - `Settings::integrations` : un bloc par launcher (import, fermeture automatique…) + SteamGridDB.
+//! - `Settings::integrations` : un bloc par launcher (import, fermeture automatique…).
 
 use crate::model::{Game, Source};
+use crate::theme::{ThemeColor, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -36,15 +37,6 @@ impl CoverFormat {
             CoverFormat::Portrait => "Portrait (600×900)",
             CoverFormat::Paysage => "Paysage (920×430)",
             CoverFormat::Carre => "Carré (1024×1024)",
-        }
-    }
-
-    /// Valeur du paramètre `dimensions` de l'API SteamGridDB.
-    pub fn sgdb_dimensions(self) -> &'static str {
-        match self {
-            CoverFormat::Portrait => "600x900,342x482,660x930",
-            CoverFormat::Paysage => "920x430,460x215",
-            CoverFormat::Carre => "1024x1024,512x512",
         }
     }
 
@@ -96,23 +88,6 @@ impl GameStartAction {
     }
 }
 
-/// Thème de l'interface. Un seul pour l'instant, la structure est prête pour en ajouter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Theme {
-    #[default]
-    Sombre,
-}
-
-impl Theme {
-    pub const ALL: [Theme; 1] = [Theme::Sombre];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Theme::Sombre => "Sombre",
-        }
-    }
-}
-
 /// Réglages d'une intégration (un launcher).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -133,7 +108,7 @@ impl Default for Integration {
             enabled: true,
             close_launcher: true,
             close_delay_secs: 10,
-            only_if_started_by_us: true,
+            only_if_started_by_us: false,
         }
     }
 }
@@ -141,6 +116,9 @@ impl Default for Integration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Version du format des réglages (pour les migrations).
+    pub version: u32,
+
     // --- Général
     /// Lancer PlayNow à l'ouverture de la session.
     pub autostart: bool,
@@ -157,7 +135,8 @@ pub struct Settings {
     pub restore_on_game_end: bool,
 
     // --- Apparence
-    pub theme: Theme,
+    pub theme_mode: ThemeMode,
+    pub theme_color: ThemeColor,
     pub cover_format: CoverFormat,
     /// Largeur des cartes en points.
     pub card_width: f32,
@@ -170,35 +149,32 @@ pub struct Settings {
 
     // --- Intégrations
     pub integrations: BTreeMap<Source, Integration>,
-    /// Clé API SteamGridDB (facultative).
-    pub sgdb_key: String,
 }
+
+/// Version actuelle du format des réglages.
+const SETTINGS_VERSION: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut integrations = BTreeMap::new();
-        for s in Source::ALL {
-            let mut i = Integration::default();
-            // Steam sert souvent à autre chose (amis, chat) : on le laisse ouvert par défaut.
-            if s == Source::Steam {
-                i.close_launcher = false;
-            }
-            integrations.insert(s, i);
-        }
+        let integrations = Source::ALL
+            .into_iter()
+            .map(|s| (s, Integration::default()))
+            .collect();
         Self {
+            version: SETTINGS_VERSION,
             autostart: false,
             start_minimized: true,
             tray_enabled: true,
             close_to_tray: false,
             on_game_start: GameStartAction::Reduire,
             restore_on_game_end: true,
-            theme: Theme::Sombre,
+            theme_mode: ThemeMode::Systeme,
+            theme_color: ThemeColor::Bleu,
             cover_format: CoverFormat::Portrait,
             card_width: 160.0,
             auto_covers: true,
             web_search: true,
             integrations,
-            sgdb_key: String::new(),
         }
     }
 }
@@ -218,6 +194,29 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("PlayNow");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+pub fn log_path() -> PathBuf {
+    data_dir().join("playnow.log")
+}
+
+/// Ajoute une ligne au journal (playnow.log), utile pour comprendre un lancement raté.
+/// Le fichier est remis à zéro quand il dépasse 1 Mo.
+pub fn log(line: impl AsRef<str>) {
+    use std::io::Write;
+    let path = log_path();
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let secs = crate::model::now_unix();
+    let (h, m, sec) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "[{h:02}:{m:02}:{sec:02} UTC] {}", line.as_ref());
+    }
 }
 
 pub fn covers_dir() -> PathBuf {
@@ -246,7 +245,22 @@ fn write_json<T: Serialize>(name: &str, value: &T) {
 }
 
 pub fn load_settings() -> Settings {
-    read_json("settings.json").unwrap_or_default()
+    let mut s: Settings = read_json("settings.json").unwrap_or_default();
+    migrate(&mut s);
+    s
+}
+
+/// Met à jour des réglages enregistrés par une version précédente.
+fn migrate(s: &mut Settings) {
+    if s.version < 2 {
+        // v0.2 : Steam n'était pas fermé par défaut, et aucun launcher déjà ouvert ne l'était.
+        // Résultat : la fermeture automatique ne se déclenchait presque jamais.
+        for integ in s.integrations.values_mut() {
+            integ.close_launcher = true;
+            integ.only_if_started_by_us = false;
+        }
+    }
+    s.version = SETTINGS_VERSION;
 }
 
 pub fn save_settings(s: &Settings) {
