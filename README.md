@@ -136,7 +136,8 @@ Les versions officielles sont sur la page [Releases](https://github.com/NayxYann
 
 | Fichier | Système | Utilisation |
 |---|---|---|
-| `PlayNow-windows-x64.zip` | Windows 10 / 11 | décompresser, lancer `playnow.exe` (aucune installation) |
+| `PlayNow-Setup-<version>.exe` | Windows 10 / 11 | installeur : double-clic, sans droits administrateur, désinstallable depuis Paramètres → Applications |
+| `PlayNow-windows-x64.zip` | Windows 10 / 11 | version portable : décompresser, lancer `playnow.exe` |
 | `PlayNow-x86_64.AppImage` | Linux | `chmod +x PlayNow-x86_64.AppImage` puis double-clic (ou `./PlayNow-x86_64.AppImage`) |
 | `PlayNow-linux-x64.tar.gz` | Linux | décompresser, lancer `./playnow` |
 
@@ -145,9 +146,9 @@ Entre deux versions, chaque push compile aussi Windows et Linux : onglet **Actio
 ### Publier une version
 
 1. Mettre le numéro dans `Cargo.toml` (`version = "1.0.0"`) et les nouveautés dans `RELEASE_NOTES.md`.
-2. Onglet **Actions** → **Release** → **Run workflow** → numéro de version (`1.0.0`).
+2. Onglet **Actions** → **Release** → **Run workflow** → numéro de version (`1.0.0`). Cocher « Remplacer » pour refaire une version déjà publiée.
 
-Le workflow vérifie que le numéro correspond à `Cargo.toml`, lance les tests, compile Windows et Linux, fabrique l'AppImage (`packaging/linux/build-appimage.sh`), puis crée le tag `v1.0.0` et la release avec ses fichiers.
+Le workflow vérifie que le numéro correspond à `Cargo.toml`, lance les tests, compile Windows et Linux, fabrique l'installeur Windows (`packaging/windows/playnow.iss`, Inno Setup) et l'AppImage (`packaging/linux/build-appimage.sh`), puis crée le tag `v1.0.0` et la release avec ses fichiers.
 
 ### Compiler soi-même
 

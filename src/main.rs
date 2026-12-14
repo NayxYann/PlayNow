@@ -25,19 +25,40 @@ use std::sync::Arc;
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
 
-    // `playnow --export-icon <fichier.png>` : enregistre l'icône de l'application
-    // (utilisé pour fabriquer l'AppImage Linux).
+    // `playnow --export-icon <fichier.png|.ico>` : enregistre l'icône de l'application
+    // (utilisé pour l'AppImage Linux et pour assets/playnow.ico, icône Windows).
     if let Some(i) = args.iter().position(|a| a == "--export-icon") {
         let path = args.get(i + 1).map(String::as_str).unwrap_or("playnow.png");
-        let size = 256;
-        let rgba = icon::rgba(
-            size,
-            egui::Color32::from_rgb(88, 166, 255),
-            egui::Color32::WHITE,
-        );
-        match image::RgbaImage::from_raw(size, size, rgba).map(|img| img.save(path)) {
-            Some(Ok(())) => println!("icône enregistrée : {path}"),
-            _ => eprintln!("impossible d'enregistrer l'icône dans {path}"),
+        let render = |size: u32| {
+            icon::rgba(
+                size,
+                egui::Color32::from_rgb(88, 166, 255),
+                egui::Color32::WHITE,
+            )
+        };
+        let ok = if path.to_ascii_lowercase().ends_with(".ico") {
+            // Fichier .ico Windows : plusieurs tailles, pour rester net partout (barre des
+            // tâches, explorateur, raccourcis).
+            use image::codecs::ico::{IcoEncoder, IcoFrame};
+            let frames: Vec<IcoFrame> = [16u32, 24, 32, 48, 64, 128, 256]
+                .iter()
+                .filter_map(|&s| {
+                    IcoFrame::as_png(&render(s), s, s, image::ExtendedColorType::Rgba8).ok()
+                })
+                .collect();
+            std::fs::File::create(path)
+                .ok()
+                .and_then(|f| IcoEncoder::new(f).encode_images(&frames).ok())
+                .is_some()
+        } else {
+            image::RgbaImage::from_raw(256, 256, render(256))
+                .map(|img| img.save(path).is_ok())
+                .unwrap_or(false)
+        };
+        if ok {
+            println!("icône enregistrée : {path}");
+        } else {
+            eprintln!("impossible d'enregistrer l'icône dans {path}");
         }
         return Ok(());
     }

@@ -9,6 +9,10 @@ on:
       version:
         description: "Numéro de version, sans le « v » (ex. 1.0.0)"
         required: true
+      replace:
+        description: "Remplacer la release (et le tag) si cette version existe déjà"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,12 +53,24 @@ jobs:
       - name: Compilation (release)
         run: cargo build --release
 
-      - name: Archives Windows
+      - name: Archive portable Windows
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir dist
           7z a dist/PlayNow-windows-x64.zip ./target/release/playnow.exe
+
+      - name: Installeur Windows (Inno Setup)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          & $iscc /Qp "/DAppVersion=${{ inputs.version }}" "/DSourceExe=$PWD\target\release\playnow.exe" "/DOutputDir=$PWD\dist" packaging\windows\playnow.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
 
       - name: Archive Linux + AppImage
         if: runner.os == 'Linux'
@@ -78,6 +94,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Retrait de l'ancienne release
+        if: inputs.replace
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ inputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "v${{ inputs.version }}" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
+          fi
+          git push --delete origin "v${{ inputs.version }}" 2>/dev/null || true
 
       - name: Publication
         uses: softprops/action-gh-release@v2
