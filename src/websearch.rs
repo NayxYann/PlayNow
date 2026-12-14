@@ -135,36 +135,46 @@ fn bing(agent: &ureq::Agent, q: &WebQuery) -> Result<Vec<WebImage>, String> {
     if let Some((w, h)) = q.size {
         filters.push(format!("+filterui:imagesize-custom_{w}_{h}"));
     }
-    // La page « async » ne contient que la grille de résultats de la recherche (c'est elle que
-    // la page de Bing charge au défilement). La page complète mélange d'autres images
-    // (tendances, recherches associées) qui n'ont rien à voir avec la recherche.
-    let mut url = format!(
-        "https://www.bing.com/images/async?q={}&first={}&count=35&async=1&mmasync=1&setlang=fr",
-        encode(&q.text),
-        q.page * 35 + 1
-    );
-    if !filters.is_empty() {
-        url.push_str(&format!("&qft={}", encode(&filters.join(""))));
-    }
-    // Bing renvoie parfois une grille sans rapport avec la recherche (images à la mode,
-    // calendriers…). On le détecte (les adresses des images ne contiennent alors aucun mot
-    // de la recherche) et on redemande, jusqu'à trois fois ; on garde la meilleure réponse.
+    let text = encode(&q.text);
+    let first = q.page * 35 + 1;
+    let qft = if filters.is_empty() {
+        String::new()
+    } else {
+        format!("&qft={}", encode(&filters.join("")))
+    };
+    // 1. La page « async » ne contient que la grille de résultats (celle que Bing charge au
+    //    défilement), sans les images à la mode ni les suggestions.
+    // 2. Si elle revient vide (ça arrive pour certaines recherches), la page complète, dont
+    //    on ne lit que les résultats (liens « iusc »).
+    let pages = [
+        format!(
+            "https://www.bing.com/images/async?q={text}&first={first}&count=35&async=1&mmasync=1&setlang=fr{qft}"
+        ),
+        format!(
+            "https://www.bing.com/images/search?q={text}&first={first}&count=35&form=HDRSC2&setlang=fr{qft}"
+        ),
+    ];
+    // Bing renvoie parfois une grille sans rapport avec la recherche (calendriers, images à
+    // la mode…). On le détecte (aucune adresse d'image ne contient un mot de la recherche) et
+    // on redemande ; on garde la meilleure réponse.
     let words = query_words(&q.text);
     let mut best: Option<(f32, Vec<WebImage>)> = None;
     let mut last_err = None;
-    for _ in 0..3 {
-        match get_text(agent, &url, Some("SRCHHPGUSR=ADLT=MODERATE")) {
-            Ok(html) => {
-                let list = parse_bing(&html);
-                let score = relevance(&list, &words);
-                if best.as_ref().is_none_or(|(b, _)| score > *b) {
-                    best = Some((score, list));
+    'essais: for _ in 0..2 {
+        for url in &pages {
+            match get_text(agent, url, Some("SRCHHPGUSR=ADLT=MODERATE")) {
+                Ok(html) => {
+                    let list = parse_bing(&html);
+                    let score = relevance(&list, &words);
+                    if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                        best = Some((score, list));
+                    }
+                    if score >= 0.3 {
+                        break 'essais;
+                    }
                 }
-                if score >= 0.3 {
-                    break;
-                }
+                Err(e) => last_err = Some(format!("Bing : {e}")),
             }
-            Err(e) => last_err = Some(format!("Bing : {e}")),
         }
     }
     match best {
