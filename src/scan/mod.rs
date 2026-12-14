@@ -12,20 +12,30 @@ mod heroic;
 mod lutris;
 mod steam;
 
-use crate::model::Game;
+use crate::model::{Game, Source};
 
-/// Parcourt tous les launchers disponibles sur ce système.
-pub fn scan_all() -> Vec<Game> {
+/// Parcourt les launchers activés et disponibles sur ce système.
+pub fn scan_all(enabled: impl Fn(Source) -> bool) -> Vec<Game> {
     let mut games = Vec::new();
-    games.extend(steam::scan());
+    if enabled(Source::Steam) {
+        games.extend(steam::scan());
+    }
     #[cfg(windows)]
     {
-        games.extend(epic::scan());
-        games.extend(gog::scan());
+        if enabled(Source::Epic) {
+            games.extend(epic::scan());
+        }
+        if enabled(Source::Gog) {
+            games.extend(gog::scan());
+        }
     }
-    games.extend(heroic::scan());
+    if enabled(Source::Heroic) {
+        games.extend(heroic::scan());
+    }
     #[cfg(not(windows))]
-    games.extend(lutris::scan());
+    if enabled(Source::Lutris) {
+        games.extend(lutris::scan());
+    }
 
     games.sort_by_key(|g| g.name.to_lowercase());
     games
@@ -41,6 +51,7 @@ pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
                 g.cover = prev.cover.clone();
                 g.cover_custom = prev.cover_custom;
                 g.last_played = prev.last_played;
+                g.playtime_secs = prev.playtime_secs;
             }
             g
         })

@@ -3,10 +3,11 @@
 Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](https://github.com/JosefNemec/Playnite), mais réduit à l'essentiel :
 
 - **Une seule bibliothèque** pour tous tes jeux installés (Steam, Epic, GOG, Heroic, Lutris).
-- **Un clic sur la jaquette = le jeu démarre.**
-- **Le launcher se ferme tout seul** quand tu quittes le jeu (réglable launcher par launcher).
-- **Jaquettes automatiques** : recherche par nom du jeu et par format d'image, la première trouvée est appliquée. Tu peux en choisir une autre à tout moment.
-- **Rangement par source** : un onglet par launcher, et une vue « Tous les jeux » groupée par source.
+- **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
+- **Le launcher se ferme tout seul** quand tu quittes le jeu, après un délai réglable.
+- **Jaquettes automatiques sans configuration** : image officielle Steam, boutique Steam par nom, ou recherche d'images « nom du jeu cover » au bon format.
+- **Rangement par source**, temps de jeu, jeux récents.
+- **Zone de notification** et **démarrage avec le système**.
 
 Écrit en Rust avec [egui](https://github.com/emilk/egui) : un seul exécutable, léger et rapide.
 
@@ -23,34 +24,65 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 ## Utilisation
 
 - **Clic** sur une jaquette : lance le jeu.
-- **Clic droit** : changer la jaquette, relancer la recherche automatique, retirer la jaquette, ouvrir le dossier du jeu.
-- **Barre latérale** : *Tous les jeux*, *Récents*, puis une entrée par source.
-- **⟳ Actualiser** : relit les launchers (nouveaux jeux installés, jeux désinstallés).
-- **Taille** : agrandit ou réduit les jaquettes.
+- **Clic droit** : changer la jaquette, relancer la recherche automatique, retirer la jaquette, ouvrir le dossier du jeu, arrêter le suivi.
+- **Survol** : temps de jeu et date de la dernière partie.
+- **Barre latérale** : *Tous les jeux* (groupés par source), *Récents*, puis une entrée par source.
+- **Tri** : nom, dernière partie, temps de jeu.
+
+### Pendant une partie
+
+Un bandeau en haut de la bibliothèque, et un badge sur la jaquette, indiquent l'étape en cours :
+
+| Étape | Affichage | Action possible |
+|---|---|---|
+| Lancement | « Lancement via Steam… en attente du jeu » + chrono (au-delà de 30 s : « mise à jour possible ») | Arrêter le suivi |
+| En cours | point vert + temps de jeu en direct | Arrêter le suivi |
+| Fermeture du launcher | compte à rebours + barre de progression | Garder le launcher ouvert |
+| Fin | message dans la barre d'état (durée, launcher fermé ou non) | — |
+
+Selon les réglages, PlayNow se **réduit** ou se **cache dans la zone de notification** quand le jeu apparaît, puis **revient** à la fin de la partie. Le temps de jeu de chaque partie est ajouté au total du jeu.
 
 ### Jaquettes
 
-1. Pour un jeu **Steam**, PlayNow prend l'image officielle de Steam au format choisi. Aucune configuration n'est nécessaire.
-2. Pour les autres jeux, PlayNow cherche *« nom du jeu »* sur [SteamGridDB](https://www.steamgriddb.com) en filtrant les dimensions du format choisi, et applique la **première** image trouvée.
-   Il faut une **clé API gratuite** : [steamgriddb.com → Préférences → API](https://www.steamgriddb.com/profile/preferences/api), à coller dans ⚙ Réglages.
-3. Dans la fenêtre « Changer la jaquette », tu peux modifier le texte de recherche, cliquer sur une autre proposition, coller un lien ou un chemin d'image, ou **glisser-déposer** un fichier.
+Par défaut, aucune clé n'est nécessaire. Ordre de recherche :
 
-Formats disponibles : **Portrait** (600×900, comme une boîte de jeu), **Paysage** (920×430), **Carré** (1024×1024). Les cartes prennent la forme du format choisi.
+1. **Jeu Steam** : image officielle Steam au format choisi.
+2. **Boutique Steam par nom** : la plupart des jeux Epic, GOG ou Lutris existent aussi sur Steam, PlayNow récupère alors leur jaquette officielle. En mode automatique, seul un nom identique est accepté, pour ne pas se tromper de jeu.
+3. **SteamGridDB** : facultatif, avec une clé gratuite à saisir dans *Intégrations → SteamGridDB*.
+4. **Recherche d'images sur Internet** : *« nom du jeu cover »*, filtrée par forme (portrait, paysage, carré). La première image au bon format est appliquée, comme dans Playnite. Ce comportement se désactive dans *Paramètres → Jaquettes*.
 
-Une jaquette que tu as choisie toi-même n'est jamais remplacée par la recherche automatique.
+Dans la fenêtre « Changer la jaquette », tu peux modifier la recherche, cliquer sur une autre proposition (chaque vignette indique sa source), coller un lien ou un chemin, ou **glisser-déposer** une image. Une jaquette choisie à la main n'est jamais remplacée automatiquement.
 
-### Fermeture automatique du launcher
+## Réglages
 
-Après le lancement, PlayNow repère le processus du jeu grâce à son **dossier d'installation** : exécutable, dossier de travail ou ligne de commande, ce qui marche aussi avec Wine et Proton. Quand ce processus disparaît, PlayNow attend 5 secondes (le temps de la synchronisation cloud) puis ferme le launcher.
+Comme dans Playnite, ils sont séparés en deux zones.
 
-Par défaut, le launcher n'est fermé **que si c'est PlayNow qui l'a ouvert** : si Steam était déjà ouvert avant, on n'y touche pas. Tout se règle dans ⚙ Réglages.
+**⚙ Paramètres** (l'application) :
+- *Général* : démarrer avec Windows ou la session, démarrer caché, icône dans la zone de notification, fermer la fenêtre pour la cacher.
+- *Lancement des jeux* : que faire de la fenêtre au lancement (rien, réduire, cacher) et la réafficher à la fin.
+- *Apparence* : thème (un seul pour l'instant, la structure est prête pour en ajouter), taille et format des jaquettes.
+- *Jaquettes* : recherche automatique, recherche web, re-télécharger.
+- *À propos* : version, dossier des données.
+
+**🧩 Intégrations** (un écran par launcher) :
+- importer ou non ses jeux ;
+- le fermer automatiquement après la partie ;
+- **délai avant fermeture en secondes**, 10 s par défaut, pour laisser la synchro cloud se terminer ;
+- ne le fermer que s'il n'était pas déjà ouvert avant ;
+- plus *SteamGridDB* (clé API).
+
+### Zone de notification sous Linux
+
+PlayNow utilise le protocole *StatusNotifierItem*, sans GTK. Il est pris en charge nativement par KDE, XFCE, Cinnamon et Budgie. Sous **GNOME**, il faut l'extension [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/), déjà installée sur Ubuntu et Fedora. Si l'icône ne peut pas être créée, PlayNow le signale dans les paramètres et ne se cache jamais.
+
+Le démarrage automatique crée `~/.config/autostart/playnow.desktop` sous Linux, et une entrée dans `HKCU\…\Run` sous Windows.
 
 ## Installation
 
 Les exécutables Windows et Linux sont compilés automatiquement par GitHub Actions :
 
 - à chaque push : onglet **Actions** → dernier build → *Artifacts* ;
-- à chaque tag `v*` (ex. `v0.1.0`) : une **Release** est publiée avec les archives.
+- à chaque tag `v*` (ex. `v0.2.0`) : une **Release** est publiée avec les archives.
 
 ### Compiler soi-même
 
@@ -73,32 +105,30 @@ Diagnostic : `playnow --scan` affiche dans le terminal les jeux détectés et le
 - Windows : `%APPDATA%\PlayNow\`
 - Linux : `~/.local/share/PlayNow/`
 
-On y trouve `library.json` (bibliothèque), `settings.json` (réglages) et `covers/` (jaquettes, réduites à 400×600 au maximum).
+On y trouve `library.json` (bibliothèque, temps de jeu), `settings.json` (réglages) et `covers/` (jaquettes, réduites à 400×600 au maximum).
 
 ## Organisation du code
 
 ```
 src/
-├── main.rs        point d'entrée (+ option --scan)
-├── app.rs         interface egui
+├── main.rs        point d'entrée (+ --scan, --autostart)
+├── app.rs         interface : bibliothèque, bandeau de partie, Paramètres, Intégrations
 ├── model.rs       Game, Source, LaunchMethod
-├── config.rs      réglages et bibliothèque (JSON)
-├── runner.rs      lancement, suivi du processus, fermeture du launcher
-├── covers.rs      recherche et cache des jaquettes
-└── scan/
-    ├── steam.rs   libraryfolders.vdf + appmanifest_*.acf
-    ├── epic.rs    manifestes *.item (Windows)
-    ├── gog.rs     registre Windows
-    ├── heroic.rs  installed.json de Legendary / GOG
-    ├── lutris.rs  lutris --list-games --json
-    └── vdf.rs     lecteur du format KeyValues de Valve
+├── config.rs      réglages (application + intégrations) et bibliothèque (JSON)
+├── runner.rs      lancement, suivi du processus, compte à rebours, fermeture du launcher
+├── covers.rs      recherche (Steam, boutique Steam, SteamGridDB, web) et cache des jaquettes
+├── textures.rs    chargement des jaquettes en mémoire graphique
+├── tray.rs        zone de notification (Windows : tray-icon, Linux : ksni)
+├── autostart.rs   démarrage avec le système
+├── icon.rs        icône de l'application, dessinée par le code
+└── scan/          un fichier par launcher (+ lecteur VDF de Valve)
 ```
 
-Pour ajouter un launcher : un fichier dans `scan/` qui renvoie des `Game`, une entrée dans `Source`, et c'est tout.
+Pour ajouter un launcher : un fichier dans `scan/` qui renvoie des `Game`, une entrée dans `Source`, et il apparaît automatiquement dans les Intégrations.
 
 ## Tests
 
 ```bash
 cargo test                 # tests rapides
-cargo test -- --ignored    # simule une partie + la fermeture d'un faux launcher (Linux, ~15 s)
+cargo test -- --ignored    # simule des parties + la fermeture d'un faux launcher (Linux, ~15 s)
 ```

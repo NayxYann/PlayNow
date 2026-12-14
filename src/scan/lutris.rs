@@ -58,6 +58,7 @@ pub fn scan() -> Vec<Game> {
             cover: None,
             cover_custom: false,
             last_played: None,
+            playtime_secs: 0,
         })
         .collect()
 }

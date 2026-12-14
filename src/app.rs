@@ -1,38 +1,44 @@
 //! Interface PlayNow (egui).
 //!
-//! Disposition :
-//! ┌────────────────────────────────────────────────────────────┐
-//! │ PlayNow   [ Rechercher… ]            Tri  Taille  ⟳  ⚙      │
-//! ├──────────────┬─────────────────────────────────────────────┤
-//! │ Tous les jeux│  ┌────┐ ┌────┐ ┌────┐ ┌────┐                 │
-//! │ Steam     42 │  │    │ │    │ │    │ │    │  clic = jouer   │
-//! │ Epic      12 │  └────┘ └────┘ └────┘ └────┘  clic droit =   │
-//! │ GOG        5 │   Nom    Nom    Nom    Nom     jaquette…      │
-//! ├──────────────┴─────────────────────────────────────────────┤
-//! │ État : partie en cours / launcher fermé…                   │
-//! └────────────────────────────────────────────────────────────┘
+//! Trois vues :
+//! - **Bibliothèque** : barre latérale des sources, grille de jaquettes, bandeau « partie en cours » ;
+//! - **Paramètres** : l'application (général, lancement des jeux, apparence, jaquettes, à propos) ;
+//! - **Intégrations** : un écran par launcher + SteamGridDB.
 
-use crate::config::{self, CoverFormat, Settings};
+use crate::autostart;
+use crate::config::{self, CoverFormat, GameStartAction, Settings, Theme};
 use crate::covers::{self, Candidate, CoverJob, CoverResult, SearchParams};
 use crate::model::{Game, Source, now_unix};
-use crate::runner::{self, RunEvent, RunOptions};
+use crate::runner::{self, Control, Outcome, RunEvent, RunOptions};
 use crate::scan;
+use crate::textures::CoverTextures;
+use crate::tray::{RecentGame, Tray, TrayCommand};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2, epaint::RectShape, load::SizeHint, load::TexturePoll, text::LayoutJob,
-    text::TextWrapping, vec2,
+    TextureHandle, Vec2, ViewportCommand, epaint::RectShape, text::LayoutJob, text::TextWrapping,
+    vec2,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
-// Palette
+// Palette (thème sombre)
 const BG: Color32 = Color32::from_rgb(16, 18, 24);
 const PANEL: Color32 = Color32::from_rgb(22, 25, 33);
 const CARD: Color32 = Color32::from_rgb(32, 36, 47);
+const SECTION: Color32 = Color32::from_rgb(26, 29, 38);
 const ACCENT: Color32 = Color32::from_rgb(88, 166, 255);
 const TEXT: Color32 = Color32::from_rgb(230, 233, 240);
 const MUTED: Color32 = Color32::from_rgb(140, 147, 163);
+const GREEN: Color32 = Color32::from_rgb(60, 200, 120);
+const ORANGE: Color32 = Color32::from_rgb(255, 170, 60);
+const RED: Color32 = Color32::from_rgb(255, 120, 110);
 const RADIUS: u8 = 10;
+
+// ------------------------------------------------------------------ états
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -45,16 +51,92 @@ enum Filter {
 enum Sort {
     Name,
     LastPlayed,
+    Playtime,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RunState {
-    Starting,
-    Running,
+enum SettingsPage {
+    General,
+    Games,
+    Appearance,
+    Covers,
+    About,
+}
+
+impl SettingsPage {
+    const ALL: [SettingsPage; 5] = [
+        SettingsPage::General,
+        SettingsPage::Games,
+        SettingsPage::Appearance,
+        SettingsPage::Covers,
+        SettingsPage::About,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            SettingsPage::General => "Général",
+            SettingsPage::Games => "Lancement des jeux",
+            SettingsPage::Appearance => "Apparence",
+            SettingsPage::Covers => "Jaquettes",
+            SettingsPage::About => "À propos",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntegrationPage {
+    Launcher(Source),
+    SteamGridDb,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Library,
+    Settings(SettingsPage),
+    Integrations(IntegrationPage),
+}
+
+/// Étape d'une partie, telle qu'affichée.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Le launcher démarre le jeu ; le processus n'est pas encore repéré.
+    Waiting,
+    /// Le jeu tourne.
+    Playing,
+    /// Le jeu est fermé ; on décide du sort du launcher.
+    Ended,
+    /// Compte à rebours avant fermeture du launcher.
+    Closing,
+}
+
+struct Session {
+    name: String,
+    source: Source,
+    phase: Phase,
+    /// Début de l'étape en cours.
+    since: Instant,
+    /// Temps de jeu de la partie (connu à la fin).
+    played: Option<u64>,
+    /// Fin du compte à rebours de fermeture.
+    close_at: Option<Instant>,
+    control: Arc<Control>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Success,
+    Error,
+}
+
+struct Notice {
+    text: String,
+    kind: NoticeKind,
 }
 
 enum Action {
     Launch(String),
+    StopTracking(String),
+    KeepLauncher(String),
     OpenPicker(String),
     AutoCover(String),
     RemoveCover(String),
@@ -67,6 +149,7 @@ struct Picker {
     query: String,
     loading: bool,
     candidates: Vec<Candidate>,
+    notes: Vec<String>,
     error: Option<String>,
     custom: String,
 }
@@ -74,6 +157,9 @@ struct Picker {
 pub struct PlayNowApp {
     games: Vec<Game>,
     settings: Settings,
+    /// Derniers réglages enregistrés (pour réagir aux changements).
+    saved_settings: Settings,
+    view: View,
     filter: Filter,
     sort: Sort,
     search: String,
@@ -81,71 +167,94 @@ pub struct PlayNowApp {
     scan_rx: Option<Receiver<Vec<Game>>>,
     run_tx: Sender<RunEvent>,
     run_rx: Receiver<RunEvent>,
-    running: HashMap<String, RunState>,
+    sessions: HashMap<String, Session>,
 
     cover_tx: Sender<CoverJob>,
     cover_rx: Receiver<CoverResult>,
-    /// Jeux pour lesquels une recherche automatique a déjà été tentée pendant cette session.
     auto_tried: HashSet<String>,
+    auto_pending: HashSet<String>,
+    textures: RefCell<CoverTextures>,
+
+    tray: Option<Tray>,
+    tray_tx: Sender<TrayCommand>,
+    tray_rx: Receiver<TrayCommand>,
+    window_hidden: bool,
+    /// La fenêtre a été cachée/réduite par PlayNow au lancement d'un jeu.
+    hidden_for_game: bool,
+    quitting: bool,
 
     picker: Option<Picker>,
-    show_settings: bool,
-    status: String,
+    notice: Option<Notice>,
     ctx: egui::Context,
 }
 
 impl PlayNowApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        apply_theme(&cc.egui_ctx);
+        let settings = config::load_settings();
+        apply_theme(&cc.egui_ctx, settings.theme);
 
         let (run_tx, run_rx) = channel();
         let (cover_res_tx, cover_rx) = channel();
         let cover_tx = covers::start_worker(cover_res_tx, cc.egui_ctx.clone());
+        let (tray_tx, tray_rx) = channel();
 
         let mut app = Self {
             games: config::load_library(),
-            settings: config::load_settings(),
+            saved_settings: settings.clone(),
+            settings,
+            view: View::Library,
             filter: Filter::All,
             sort: Sort::Name,
             search: String::new(),
             scan_rx: None,
             run_tx,
             run_rx,
-            running: HashMap::new(),
+            sessions: HashMap::new(),
             cover_tx,
             cover_rx,
             auto_tried: HashSet::new(),
+            auto_pending: HashSet::new(),
+            textures: RefCell::new(CoverTextures::new(cc.egui_ctx.clone())),
+            tray: None,
+            tray_tx,
+            tray_rx,
+            window_hidden: start_hidden,
+            hidden_for_game: false,
+            quitting: false,
             picker: None,
-            show_settings: false,
-            status: String::new(),
+            notice: None,
             ctx: cc.egui_ctx.clone(),
         };
-        // Les jaquettes supprimées à la main ne doivent pas laisser d'image cassée.
+        // Une jaquette supprimée à la main ne doit pas laisser une carte vide.
         for g in &mut app.games {
             if g.cover.as_ref().is_some_and(|p| !p.exists()) {
                 g.cover = None;
                 g.cover_custom = false;
             }
         }
+        if app.settings.tray_enabled {
+            app.tray = Tray::new(app.tray_tx.clone(), app.ctx.clone(), &app.recent_games());
+        }
+        // Pas d'icône dans la zone de notification : on ne reste jamais invisible.
+        if start_hidden && app.tray.is_none() {
+            app.show_window();
+        }
+        // Le chemin de l'exécutable a pu changer (mise à jour, déplacement).
+        if app.settings.autostart {
+            let _ = autostart::set(true);
+        }
         app.start_scan();
         app
     }
 
-    // ------------------------------------------------------------ logique
+    // ------------------------------------------------------------ outils
 
-    fn start_scan(&mut self) {
-        if self.scan_rx.is_some() {
-            return;
-        }
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(scan::scan_all());
-            ctx.request_repaint();
+    fn notify(&mut self, kind: NoticeKind, text: impl Into<String>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            kind,
         });
-        self.scan_rx = Some(rx);
-        self.status = "Recherche des jeux installés…".into();
     }
 
     fn game(&self, id: &str) -> Option<&Game> {
@@ -156,12 +265,71 @@ impl PlayNowApp {
         self.games.iter_mut().find(|g| g.id == id)
     }
 
+    fn name_of(&self, id: &str) -> String {
+        self.game(id)
+            .map(|g| g.name.clone())
+            .or_else(|| self.sessions.get(id).map(|s| s.name.clone()))
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    fn recent_games(&self) -> Vec<RecentGame> {
+        let mut list: Vec<&Game> = self
+            .games
+            .iter()
+            .filter(|g| g.last_played.is_some())
+            .collect();
+        list.sort_by_key(|g| std::cmp::Reverse(g.last_played));
+        list.iter()
+            .take(5)
+            .map(|g| (g.id.clone(), g.name.clone()))
+            .collect()
+    }
+
+    fn refresh_tray(&mut self) {
+        let recent = self.recent_games();
+        if let Some(t) = self.tray.as_mut() {
+            t.set_recent(&recent);
+        }
+    }
+
+    fn show_window(&mut self) {
+        self.ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.window_hidden = false;
+        self.hidden_for_game = false;
+    }
+
+    fn hide_window(&mut self) {
+        self.ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.window_hidden = true;
+    }
+
+    fn start_scan(&mut self) {
+        if self.scan_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let enabled: Vec<Source> = Source::ALL
+            .into_iter()
+            .filter(|s| self.settings.integration(*s).enabled)
+            .collect();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan::scan_all(|s| enabled.contains(&s)));
+            ctx.request_repaint();
+        });
+        self.scan_rx = Some(rx);
+    }
+
     fn search_params(&self, game: &Game, query: Option<String>) -> SearchParams {
         SearchParams {
             query: query.unwrap_or_else(|| game.name.clone()),
             steam_appid: game.steam_appid,
             format: self.settings.cover_format,
             sgdb_key: self.settings.sgdb_key.trim().to_string(),
+            web_search: self.settings.web_search,
         }
     }
 
@@ -170,16 +338,15 @@ impl PlayNowApp {
         if !self.settings.auto_covers {
             return;
         }
-        let has_key = !self.settings.sgdb_key.trim().is_empty();
         let todo: Vec<Game> = self
             .games
             .iter()
-            .filter(|g| g.cover.is_none() && !self.auto_tried.contains(&g.id))
-            .filter(|g| g.steam_appid.is_some() || has_key)
+            .filter(|g| g.cover.is_none() && !g.cover_custom && !self.auto_tried.contains(&g.id))
             .cloned()
             .collect();
         for g in todo {
             self.auto_tried.insert(g.id.clone());
+            self.auto_pending.insert(g.id.clone());
             let params = self.search_params(&g, None);
             let _ = self.cover_tx.send(CoverJob::Auto {
                 game_id: g.id,
@@ -188,110 +355,224 @@ impl PlayNowApp {
         }
     }
 
+    /// Supprime les jaquettes automatiques et relance la recherche (changement de format…).
+    fn refetch_auto_covers(&mut self) {
+        let mut forgotten = Vec::new();
+        for g in self.games.iter_mut().filter(|g| !g.cover_custom) {
+            if let Some(old) = g.cover.take() {
+                covers::remove_cached(&old);
+                forgotten.push(old);
+            }
+        }
+        for p in forgotten {
+            self.textures.borrow_mut().forget(&p);
+        }
+        self.auto_tried.clear();
+        config::save_library(&self.games);
+        self.queue_auto_covers();
+    }
+
+    // ------------------------------------------------------------ événements
+
     fn poll_background(&mut self) {
+        self.textures.borrow_mut().poll();
+
         // Résultat du scan.
         if let Some(rx) = &self.scan_rx
             && let Ok(fresh) = rx.try_recv()
         {
             self.scan_rx = None;
-            let n = fresh.len();
             self.games = scan::merge(&self.games, fresh);
             config::save_library(&self.games);
-            self.status = format!("{n} jeux trouvés.");
             self.queue_auto_covers();
+            self.refresh_tray();
         }
 
-        // Événements de partie.
-        while let Ok(ev) = self.run_rx.try_recv() {
-            match ev {
-                RunEvent::Starting(id) => {
-                    self.running.insert(id.clone(), RunState::Starting);
-                    self.status = format!("Démarrage de {}…", self.name_of(&id));
-                }
-                RunEvent::Running(id) => {
-                    self.running.insert(id.clone(), RunState::Running);
-                    self.status = format!("{} est en cours.", self.name_of(&id));
-                }
-                RunEvent::Ended { id, seconds } => {
-                    self.running.remove(&id);
-                    self.status = format!(
-                        "Partie terminée : {} ({}).",
-                        self.name_of(&id),
-                        duration(seconds)
-                    );
-                }
-                RunEvent::NotDetected(id) => {
-                    self.running.remove(&id);
-                    self.status = format!(
-                        "{} a été lancé (processus non suivi : le launcher reste ouvert).",
-                        self.name_of(&id)
-                    );
-                }
-                RunEvent::LauncherClosed(source) => {
-                    self.status.push_str(&format!(" {} fermé.", source.label()));
-                }
-                RunEvent::Error { id, message } => {
-                    self.running.remove(&id);
-                    self.status = format!("Erreur : {message}");
+        // Commandes de la zone de notification.
+        while let Ok(cmd) = self.tray_rx.try_recv() {
+            match cmd {
+                TrayCommand::Show => self.show_window(),
+                TrayCommand::Launch(id) => self.apply(Action::Launch(id)),
+                TrayCommand::Quit => {
+                    self.quitting = true;
+                    self.ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
         }
 
-        // Résultats des jaquettes.
+        while let Ok(ev) = self.run_rx.try_recv() {
+            self.on_run_event(ev);
+        }
+
         while let Ok(res) = self.cover_rx.try_recv() {
-            match res {
-                CoverResult::Applied {
-                    game_id,
-                    path,
-                    custom,
-                } => {
-                    let close_picker = self.picker.as_ref().is_some_and(|p| p.game_id == game_id);
-                    if let Some(g) = self.game_mut(&game_id) {
-                        // Une jaquette choisie à la main n'est jamais écrasée par l'automatique.
-                        if !custom && g.cover_custom {
-                            covers::remove_cached(&path);
-                            continue;
-                        }
-                        if let Some(old) = g.cover.replace(path) {
-                            covers::remove_cached(&old);
-                        }
-                        g.cover_custom = custom;
-                    }
-                    if close_picker && custom {
-                        self.picker = None;
-                    }
-                    config::save_library(&self.games);
+            self.on_cover_result(res);
+        }
+    }
+
+    fn on_run_event(&mut self, ev: RunEvent) {
+        match ev {
+            RunEvent::Waiting(id) => {
+                if let Some(s) = self.sessions.get_mut(&id) {
+                    s.phase = Phase::Waiting;
                 }
-                CoverResult::Candidates { game_id, list } => {
-                    if let Some(p) = self.picker.as_mut().filter(|p| p.game_id == game_id) {
-                        p.loading = false;
-                        p.error = None;
-                        p.candidates = list;
+            }
+            RunEvent::Playing(id) => {
+                if let Some(s) = self.sessions.get_mut(&id) {
+                    s.phase = Phase::Playing;
+                    s.since = Instant::now();
+                }
+                // Le jeu est à l'écran : on s'efface.
+                match self.settings.on_game_start {
+                    GameStartAction::Rien => {}
+                    GameStartAction::ZoneNotification if self.tray.is_some() => {
+                        if !self.window_hidden {
+                            self.hide_window();
+                            self.hidden_for_game = true;
+                        }
+                    }
+                    _ => {
+                        if !self.window_hidden {
+                            self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            self.hidden_for_game = true;
+                        }
                     }
                 }
-                CoverResult::NotFound => {}
-                CoverResult::Error { game_id, message } => {
-                    if let Some(p) = self.picker.as_mut().filter(|p| p.game_id == game_id) {
-                        p.loading = false;
-                        p.error = Some(message);
-                    } else {
-                        self.status = format!("Jaquette : {message}");
+            }
+            RunEvent::Ended { id, seconds } => {
+                if let Some(s) = self.sessions.get_mut(&id) {
+                    s.phase = Phase::Ended;
+                    s.played = Some(seconds);
+                    s.since = Instant::now();
+                }
+                if let Some(g) = self.game_mut(&id) {
+                    g.playtime_secs += seconds;
+                }
+                config::save_library(&self.games);
+            }
+            RunEvent::Closing { id, delay, .. } => {
+                if let Some(s) = self.sessions.get_mut(&id) {
+                    s.phase = Phase::Closing;
+                    s.since = Instant::now();
+                    s.close_at = Some(Instant::now() + Duration::from_secs(delay as u64));
+                }
+            }
+            RunEvent::Finished {
+                id,
+                outcome,
+                message,
+            } => {
+                let session = self.sessions.remove(&id);
+                let name = self.name_of(&id);
+                let launcher = session.as_ref().map(|s| s.source.label()).unwrap_or("");
+                let played = session
+                    .as_ref()
+                    .and_then(|s| s.played)
+                    .map(|p| format!(" ({})", human_duration(p)))
+                    .unwrap_or_default();
+                match outcome {
+                    Outcome::LauncherClosed => self.notify(
+                        NoticeKind::Success,
+                        format!("Partie terminée : {name}{played}. {launcher} a été fermé."),
+                    ),
+                    Outcome::LauncherKept => self.notify(
+                        NoticeKind::Success,
+                        format!("Partie terminée : {name}{played}."),
+                    ),
+                    Outcome::Stopped => {
+                        self.notify(NoticeKind::Info, format!("Suivi de {name} arrêté{played}."))
                     }
+                    Outcome::NotDetected => self.notify(
+                        NoticeKind::Info,
+                        format!(
+                            "{name} a été lancé, mais son processus n'a pas été repéré{}. \
+                             {launcher} reste ouvert.",
+                            message.map(|m| format!(" ({m})")).unwrap_or_default()
+                        ),
+                    ),
+                    Outcome::Failed => self.notify(
+                        NoticeKind::Error,
+                        format!(
+                            "Impossible de lancer {name} : {}",
+                            message.unwrap_or_default()
+                        ),
+                    ),
+                }
+                if self.hidden_for_game && self.sessions.is_empty() {
+                    if self.settings.restore_on_game_end {
+                        self.show_window();
+                    }
+                    self.hidden_for_game = false;
                 }
             }
         }
     }
 
-    fn name_of(&self, id: &str) -> String {
-        self.game(id)
-            .map(|g| g.name.clone())
-            .unwrap_or_else(|| id.to_string())
+    fn on_cover_result(&mut self, res: CoverResult) {
+        match res {
+            CoverResult::Applied {
+                game_id,
+                path,
+                custom,
+            } => {
+                self.auto_pending.remove(&game_id);
+                let close_picker = self.picker.as_ref().is_some_and(|p| p.game_id == game_id);
+                let mut old_path = None;
+                if let Some(g) = self.game_mut(&game_id) {
+                    // Une jaquette choisie à la main n'est jamais écrasée par l'automatique.
+                    if !custom && g.cover_custom {
+                        covers::remove_cached(&path);
+                        return;
+                    }
+                    old_path = g.cover.replace(path);
+                    g.cover_custom = custom;
+                }
+                if let Some(old) = old_path {
+                    covers::remove_cached(&old);
+                    self.textures.borrow_mut().forget(&old);
+                }
+                if close_picker && custom {
+                    self.picker = None;
+                    let name = self.name_of(&game_id);
+                    self.notify(
+                        NoticeKind::Success,
+                        format!("Jaquette de {name} mise à jour."),
+                    );
+                }
+                config::save_library(&self.games);
+            }
+            CoverResult::Candidates {
+                game_id,
+                list,
+                notes,
+            } => {
+                if let Some(p) = self.picker.as_mut().filter(|p| p.game_id == game_id) {
+                    p.loading = false;
+                    p.error = None;
+                    p.candidates = list;
+                    p.notes = notes;
+                }
+            }
+            CoverResult::NotFound { game_id } => {
+                self.auto_pending.remove(&game_id);
+            }
+            CoverResult::Error { game_id, message } => {
+                self.auto_pending.remove(&game_id);
+                if let Some(p) = self.picker.as_mut().filter(|p| p.game_id == game_id) {
+                    p.loading = false;
+                    p.error = Some(message);
+                } else {
+                    self.notify(NoticeKind::Error, format!("Jaquette : {message}"));
+                }
+            }
+        }
     }
 
     fn apply(&mut self, action: Action) {
         match action {
             Action::Launch(id) => {
-                if self.running.contains_key(&id) {
+                if self.sessions.contains_key(&id) {
+                    let name = self.name_of(&id);
+                    self.notify(NoticeKind::Info, format!("{name} est déjà lancé."));
                     return;
                 }
                 let Some(game) = self.game_mut(&id) else {
@@ -300,13 +581,39 @@ impl PlayNowApp {
                 game.last_played = Some(now_unix());
                 let game = game.clone();
                 config::save_library(&self.games);
+                self.refresh_tray();
+
+                let integ = self.settings.integration(game.source);
                 let opts = RunOptions {
-                    close_launcher: self.settings.closes(game.source),
-                    only_if_started_by_us: self.settings.close_only_if_started_by_us,
+                    close_launcher: integ.close_launcher,
+                    close_delay_secs: integ.close_delay_secs,
+                    only_if_started_by_us: integ.only_if_started_by_us,
                 };
-                self.running.insert(id, RunState::Starting);
-                self.status = format!("Lancement de {}…", game.name);
-                runner::launch(game, opts, self.run_tx.clone(), self.ctx.clone());
+                let control = Arc::new(Control::default());
+                self.sessions.insert(
+                    id,
+                    Session {
+                        name: game.name.clone(),
+                        source: game.source,
+                        phase: Phase::Waiting,
+                        since: Instant::now(),
+                        played: None,
+                        close_at: None,
+                        control: control.clone(),
+                    },
+                );
+                self.notice = None;
+                runner::launch(game, opts, control, self.run_tx.clone(), self.ctx.clone());
+            }
+            Action::StopTracking(id) => {
+                if let Some(s) = self.sessions.get(&id) {
+                    s.control.stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Action::KeepLauncher(id) => {
+                if let Some(s) = self.sessions.get(&id) {
+                    s.control.keep_launcher.store(true, Ordering::Relaxed);
+                }
             }
             Action::OpenPicker(id) => {
                 let Some(game) = self.game(&id).cloned() else {
@@ -323,6 +630,7 @@ impl PlayNowApp {
                     game_name: game.name,
                     loading: true,
                     candidates: Vec::new(),
+                    notes: Vec::new(),
                     error: None,
                     custom: String::new(),
                 });
@@ -334,19 +642,22 @@ impl PlayNowApp {
                 game.cover_custom = false;
                 let game = game.clone();
                 let params = self.search_params(&game, None);
+                self.auto_pending.insert(id.clone());
                 let _ = self.cover_tx.send(CoverJob::Auto {
                     game_id: id,
                     params,
                 });
-                self.status = format!("Recherche d'une jaquette pour {}…", game.name);
             }
             Action::RemoveCover(id) => {
+                let mut old_path = None;
                 if let Some(g) = self.game_mut(&id) {
-                    if let Some(old) = g.cover.take() {
-                        covers::remove_cached(&old);
-                    }
-                    // On la marque « personnalisée » pour que l'automatique ne la remette pas.
+                    old_path = g.cover.take();
+                    // Marquée « personnalisée » pour que l'automatique ne la remette pas.
                     g.cover_custom = true;
+                }
+                if let Some(old) = old_path {
+                    covers::remove_cached(&old);
+                    self.textures.borrow_mut().forget(&old);
                 }
                 config::save_library(&self.games);
             }
@@ -356,6 +667,51 @@ impl PlayNowApp {
                 }
             }
         }
+    }
+
+    /// Réagit aux réglages modifiés depuis la dernière image, puis les enregistre.
+    fn on_settings_changed(&mut self) {
+        if self.settings == self.saved_settings {
+            return;
+        }
+        let old = self.saved_settings.clone();
+        let new = self.settings.clone();
+
+        if old.autostart != new.autostart
+            && let Err(e) = autostart::set(new.autostart)
+        {
+            self.settings.autostart = old.autostart;
+            self.notify(NoticeKind::Error, format!("Démarrage automatique : {e}"));
+        }
+        if old.tray_enabled != new.tray_enabled {
+            if new.tray_enabled {
+                self.tray = Tray::new(self.tray_tx.clone(), self.ctx.clone(), &self.recent_games());
+                if self.tray.is_none() {
+                    self.notify(
+                        NoticeKind::Error,
+                        "La zone de notification n'est pas disponible sur ce bureau.",
+                    );
+                }
+            } else {
+                self.tray = None;
+            }
+        }
+        if old.cover_format != new.cover_format {
+            self.refetch_auto_covers();
+        } else if (!old.web_search && new.web_search) || (!old.auto_covers && new.auto_covers) {
+            self.auto_tried.clear();
+            self.queue_auto_covers();
+        }
+        if old.theme != new.theme {
+            apply_theme(&self.ctx, new.theme);
+        }
+        let enabled = |s: &Settings| Source::ALL.map(|src| s.integration(src).enabled);
+        if enabled(&old) != enabled(&new) {
+            self.start_scan();
+        }
+
+        config::save_settings(&self.settings);
+        self.saved_settings = self.settings.clone();
     }
 
     /// Jeux visibles avec le filtre, la recherche et le tri actuels.
@@ -381,6 +737,7 @@ impl PlayNowApp {
         match sort {
             Sort::Name => idx.sort_by_key(|&i| self.games[i].name.to_lowercase()),
             Sort::LastPlayed => idx.sort_by_key(|&i| std::cmp::Reverse(self.games[i].last_played)),
+            Sort::Playtime => idx.sort_by_key(|&i| std::cmp::Reverse(self.games[i].playtime_secs)),
         }
         if filter == Filter::Recent {
             idx.truncate(24);
@@ -388,113 +745,311 @@ impl PlayNowApp {
         idx
     }
 
-    // ------------------------------------------------------------ interface
+    // ------------------------------------------------------------ barre du haut
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("▶ PlayNow").size(22.0).strong().color(ACCENT));
+            let logo = ui.add(
+                egui::Label::new(RichText::new("▶ PlayNow").size(22.0).strong().color(ACCENT))
+                    .sense(Sense::click()),
+            );
+            if logo.clicked() {
+                self.view = View::Library;
+            }
             ui.add_space(24.0);
-            ui.add(
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text("Rechercher un jeu…")
                     .desired_width(300.0)
                     .margin(vec2(10.0, 7.0)),
             );
+            if search.changed() {
+                self.view = View::Library;
+            }
             if !self.search.is_empty() && ui.small_button("✕").clicked() {
                 self.search.clear();
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
-                if ui.button(RichText::new("⚙ Réglages").size(15.0)).clicked() {
-                    self.show_settings = !self.show_settings;
+                let in_integrations = matches!(self.view, View::Integrations(_));
+                if ui
+                    .add(egui::Button::selectable(
+                        in_integrations,
+                        RichText::new("🧩 Intégrations").size(15.0),
+                    ))
+                    .clicked()
+                {
+                    self.view = if in_integrations {
+                        View::Library
+                    } else {
+                        View::Integrations(IntegrationPage::Launcher(first_available()))
+                    };
+                }
+                let in_settings = matches!(self.view, View::Settings(_));
+                if ui
+                    .add(egui::Button::selectable(
+                        in_settings,
+                        RichText::new("⚙ Paramètres").size(15.0),
+                    ))
+                    .clicked()
+                {
+                    self.view = if in_settings {
+                        View::Library
+                    } else {
+                        View::Settings(SettingsPage::General)
+                    };
                 }
                 let scanning = self.scan_rx.is_some();
-                if ui
+                let refresh = ui
                     .add_enabled(
                         !scanning,
                         egui::Button::new(RichText::new("⟳ Actualiser").size(15.0)),
                     )
-                    .clicked()
-                {
+                    .on_hover_text("Relire les launchers (jeux installés ou désinstallés)");
+                if refresh.clicked() {
                     self.start_scan();
                 }
                 if scanning {
                     ui.spinner();
                 }
-                ui.add_space(12.0);
-                let before = self.settings.card_width;
-                ui.add(
-                    egui::Slider::new(&mut self.settings.card_width, 110.0..=260.0)
-                        .show_value(false),
-                );
-                ui.label(RichText::new("Taille").color(MUTED));
-                if before != self.settings.card_width {
-                    config::save_settings(&self.settings);
+                if self.view == View::Library {
+                    ui.add_space(12.0);
+                    egui::ComboBox::from_id_salt("sort")
+                        .selected_text(match self.sort {
+                            Sort::Name => "Nom",
+                            Sort::LastPlayed => "Dernière partie",
+                            Sort::Playtime => "Temps de jeu",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.sort, Sort::Name, "Nom");
+                            ui.selectable_value(
+                                &mut self.sort,
+                                Sort::LastPlayed,
+                                "Dernière partie",
+                            );
+                            ui.selectable_value(&mut self.sort, Sort::Playtime, "Temps de jeu");
+                        });
+                    ui.label(RichText::new("Tri").color(MUTED));
                 }
-                ui.add_space(12.0);
-                egui::ComboBox::from_id_salt("sort")
-                    .selected_text(match self.sort {
-                        Sort::Name => "Nom",
-                        Sort::LastPlayed => "Dernière partie",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.sort, Sort::Name, "Nom");
-                        ui.selectable_value(&mut self.sort, Sort::LastPlayed, "Dernière partie");
-                    });
-                ui.label(RichText::new("Tri").color(MUTED));
             });
         });
     }
 
+    // ------------------------------------------------------------ barre latérale
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(14.0);
-        ui.label(
-            RichText::new("BIBLIOTHÈQUE")
-                .size(11.0)
-                .color(MUTED)
-                .strong(),
-        );
-        ui.add_space(6.0);
+        match self.view {
+            View::Library => self.sidebar_library(ui),
+            View::Settings(current) => {
+                back_link(ui, &mut self.view);
+                side_title(ui, "PARAMÈTRES");
+                for page in SettingsPage::ALL {
+                    if sidebar_item(ui, current == page, page.label(), None, ACCENT).clicked() {
+                        self.view = View::Settings(page);
+                    }
+                }
+            }
+            View::Integrations(current) => {
+                back_link(ui, &mut self.view);
+                side_title(ui, "LAUNCHERS");
+                for s in Source::ALL.into_iter().filter(|s| s.available()) {
+                    let page = IntegrationPage::Launcher(s);
+                    let color = if self.settings.integration(s).enabled {
+                        s.color()
+                    } else {
+                        MUTED
+                    };
+                    if sidebar_item(ui, current == page, s.label(), None, color).clicked() {
+                        self.view = View::Integrations(page);
+                    }
+                }
+                ui.add_space(14.0);
+                side_title(ui, "JAQUETTES");
+                let page = IntegrationPage::SteamGridDb;
+                if sidebar_item(ui, current == page, "SteamGridDB", None, ACCENT).clicked() {
+                    self.view = View::Integrations(page);
+                }
+            }
+        }
+    }
 
+    fn sidebar_library(&mut self, ui: &mut egui::Ui) {
+        side_title(ui, "BIBLIOTHÈQUE");
         let total = self.games.len();
         let recent = self
             .games
             .iter()
             .filter(|g| g.last_played.is_some())
             .count();
-        let mut entries: Vec<(Filter, String, usize, Color32)> = vec![
-            (Filter::All, "Tous les jeux".into(), total, ACCENT),
-            (Filter::Recent, "Récents".into(), recent.min(24), MUTED),
-        ];
+        if sidebar_item(
+            ui,
+            self.filter == Filter::All,
+            "Tous les jeux",
+            Some(total),
+            ACCENT,
+        )
+        .clicked()
+        {
+            self.filter = Filter::All;
+        }
+        if sidebar_item(
+            ui,
+            self.filter == Filter::Recent,
+            "Récents",
+            Some(recent.min(24)),
+            MUTED,
+        )
+        .clicked()
+        {
+            self.filter = Filter::Recent;
+        }
+        ui.add_space(14.0);
+        side_title(ui, "SOURCES");
         for s in Source::ALL {
             let n = self.games.iter().filter(|g| g.source == s).count();
-            if n > 0 {
-                entries.push((Filter::Source(s), s.label().into(), n, s.color()));
+            if n == 0 {
+                continue;
+            }
+            let f = Filter::Source(s);
+            if sidebar_item(ui, self.filter == f, s.label(), Some(n), s.color()).clicked() {
+                self.filter = f;
             }
         }
-
-        for (i, (filter, label, count, color)) in entries.into_iter().enumerate() {
-            if i == 2 {
-                ui.add_space(14.0);
-                ui.label(RichText::new("SOURCES").size(11.0).color(MUTED).strong());
-                ui.add_space(6.0);
-            }
-            if sidebar_item(ui, self.filter == filter, &label, count, color).clicked() {
-                self.filter = filter;
-            }
+        if self.games.is_empty() && self.scan_rx.is_none() {
+            ui.label(RichText::new("Aucune source active.").color(MUTED));
         }
     }
 
+    // ------------------------------------------------------------ bandeau « en cours »
+
+    fn now_playing(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let mut ids: Vec<String> = self.sessions.keys().cloned().collect();
+        ids.sort();
+        for id in ids {
+            let s = &self.sessions[&id];
+            let cover = self
+                .game(&id)
+                .and_then(|g| g.cover.clone())
+                .and_then(|p| self.textures.borrow_mut().get(&p).cloned());
+
+            egui::Frame::new()
+                .fill(SECTION)
+                .corner_radius(CornerRadius::same(12))
+                .stroke(Stroke::new(1.0, phase_color(s.phase).gamma_multiply(0.6)))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        // Mini-jaquette.
+                        let (r, _) = ui.allocate_exact_size(vec2(40.0, 60.0), Sense::hover());
+                        match &cover {
+                            Some(t) => paint_texture(ui, r, t, 6),
+                            None => {
+                                ui.painter().rect_filled(r, CornerRadius::same(6), CARD);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(&s.name).size(17.0).strong().color(TEXT));
+                            ui.horizontal(|ui| {
+                                let (text, color) = phase_text(s);
+                                if matches!(s.phase, Phase::Waiting | Phase::Ended) {
+                                    ui.add(egui::Spinner::new().size(14.0).color(color));
+                                } else {
+                                    let (d, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                                    ui.painter().circle_filled(d.center(), 4.5, color);
+                                }
+                                ui.label(RichText::new(text).color(color));
+                            });
+                            if s.phase == Phase::Waiting && s.since.elapsed() > Duration::from_secs(30) {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} fait peut-être une mise à jour ou attend une connexion.",
+                                        s.source.label()
+                                    ))
+                                    .size(12.0)
+                                    .color(MUTED),
+                                );
+                            }
+                        });
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            match s.phase {
+                                Phase::Closing => {
+                                    if ui
+                                        .button(format!("Garder {} ouvert", s.source.label()))
+                                        .clicked()
+                                    {
+                                        actions.push(Action::KeepLauncher(id.clone()));
+                                    }
+                                }
+                                Phase::Waiting | Phase::Playing => {
+                                    if ui
+                                        .button("Arrêter le suivi")
+                                        .on_hover_text(
+                                            "PlayNow arrête de surveiller le jeu et ne fermera pas le launcher.",
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(Action::StopTracking(id.clone()));
+                                    }
+                                }
+                                Phase::Ended => {}
+                            }
+                            ui.add_space(12.0);
+                            let clock = match s.phase {
+                                Phase::Closing => s
+                                    .close_at
+                                    .map(|t| {
+                                        format!(
+                                            "{} s",
+                                            t.saturating_duration_since(Instant::now()).as_secs() + 1
+                                        )
+                                    })
+                                    .unwrap_or_default(),
+                                Phase::Ended => s.played.map(clock).unwrap_or_default(),
+                                _ => clock(s.since.elapsed().as_secs()),
+                            };
+                            ui.label(
+                                RichText::new(clock)
+                                    .size(24.0)
+                                    .monospace()
+                                    .color(phase_color(s.phase)),
+                            );
+                        });
+                    });
+                    // Barre de progression du compte à rebours.
+                    if let (Phase::Closing, Some(at)) = (s.phase, s.close_at) {
+                        let total = at.saturating_duration_since(s.since).as_secs_f32().max(0.01);
+                        let left = at.saturating_duration_since(Instant::now()).as_secs_f32();
+                        ui.add(
+                            egui::ProgressBar::new(1.0 - left / total)
+                                .desired_height(4.0)
+                                .fill(ORANGE),
+                        );
+                    }
+                });
+            ui.add_space(10.0);
+        }
+    }
+
+    // ------------------------------------------------------------ bibliothèque
+
     fn library(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
+        self.now_playing(ui, &mut actions);
+
         if self.games.is_empty() {
             ui.centered_and_justified(|ui| {
                 let msg = if self.scan_rx.is_some() {
                     "Recherche des jeux installés…"
                 } else {
-                    "Aucun jeu trouvé.\nInstalle des jeux avec Steam, Epic, GOG, Heroic ou Lutris, puis clique sur « Actualiser »."
+                    "Aucun jeu trouvé.\nInstalle des jeux avec un launcher pris en charge, \
+                     vérifie les Intégrations, puis clique sur « Actualiser »."
                 };
                 ui.label(RichText::new(msg).size(16.0).color(MUTED));
             });
@@ -506,30 +1061,26 @@ impl PlayNowApp {
             .show(ui, |ui| {
                 ui.add_space(8.0);
                 match self.filter {
-                    // Vue « Tous » : rangée par source.
+                    // Vue « Tous » sans recherche : rangée par source.
                     Filter::All if self.search.trim().is_empty() => {
                         for s in Source::ALL {
                             let list = self.visible(Filter::Source(s));
                             if list.is_empty() {
                                 continue;
                             }
-                            section_title(ui, s.label(), list.len(), s.color());
+                            section_title(ui, s.label(), Some(list.len()), s.color());
                             self.grid(ui, &list, &mut actions);
                             ui.add_space(18.0);
                         }
                     }
                     f => {
                         let list = self.visible(f);
-                        let title = match f {
-                            Filter::All => "Résultats".to_string(),
-                            Filter::Recent => "Joués récemment".to_string(),
-                            Filter::Source(s) => s.label().to_string(),
+                        let (title, color) = match f {
+                            Filter::All => ("Résultats".to_string(), ACCENT),
+                            Filter::Recent => ("Joués récemment".to_string(), ACCENT),
+                            Filter::Source(s) => (s.label().to_string(), s.color()),
                         };
-                        let color = match f {
-                            Filter::Source(s) => s.color(),
-                            _ => ACCENT,
-                        };
-                        section_title(ui, &title, list.len(), color);
+                        section_title(ui, &title, Some(list.len()), color);
                         if list.is_empty() {
                             ui.label(RichText::new("Aucun jeu.").color(MUTED));
                         }
@@ -557,6 +1108,7 @@ impl PlayNowApp {
         if !ui.is_rect_visible(rect) {
             return;
         }
+        let session = self.sessions.get(&game.id);
         let hovered = resp.hovered();
         let anim = ui.ctx().animate_bool(resp.id, hovered);
         let lift = 4.0 * anim;
@@ -570,45 +1122,79 @@ impl PlayNowApp {
             Color32::from_black_alpha((60.0 + 60.0 * anim) as u8),
         );
 
-        let drawn = game
-            .cover
-            .as_ref()
-            .is_some_and(|p| paint_cover(ui, cover, p));
-        if !drawn {
-            placeholder(ui, cover, game);
+        // Jaquette (chargée en arrière-plan), sinon carte avec le nom.
+        let mut textures = self.textures.borrow_mut();
+        match &game.cover {
+            Some(p) => match textures.get(p).cloned() {
+                Some(t) => paint_texture(ui, cover, &t, RADIUS),
+                None if textures.is_loading(p) => {
+                    painter.rect_filled(cover, CornerRadius::same(RADIUS), CARD);
+                }
+                None => placeholder(ui, cover, game),
+            },
+            None => placeholder(ui, cover, game),
+        }
+        drop(textures);
+        if game.cover.is_none() && self.auto_pending.contains(&game.id) {
+            let c = cover.right_bottom() - vec2(14.0, 14.0);
+            egui::Spinner::new()
+                .size(14.0)
+                .color(MUTED)
+                .paint_at(ui, Rect::from_center_size(c, vec2(14.0, 14.0)));
         }
 
-        let state = self.running.get(&game.id).copied();
-        if hovered || state.is_some() {
+        // Overlays : survol, partie en cours.
+        if let Some(s) = session {
             painter.rect_filled(
                 cover,
                 CornerRadius::same(RADIUS),
-                Color32::from_black_alpha((110.0 * anim.max(0.6)) as u8),
+                Color32::from_black_alpha(140),
             );
-        }
-        if hovered && state.is_none() {
-            play_button(painter, cover.center(), 28.0);
-        }
-        if let Some(state) = state {
-            let txt = match state {
-                RunState::Starting => "DÉMARRAGE…",
-                RunState::Running => "EN COURS",
+            let (label, color) = match s.phase {
+                Phase::Waiting => ("LANCEMENT…", ACCENT),
+                Phase::Playing => ("EN COURS", GREEN),
+                Phase::Ended | Phase::Closing => ("TERMINÉ", ORANGE),
             };
-            badge(
-                painter,
-                cover.left_top() + vec2(8.0, 8.0),
-                txt,
-                Color32::from_rgb(60, 200, 120),
+            badge(painter, cover.left_top() + vec2(8.0, 8.0), label, color);
+            match s.phase {
+                Phase::Waiting | Phase::Ended => {
+                    egui::Spinner::new()
+                        .size(30.0)
+                        .color(color)
+                        .paint_at(ui, Rect::from_center_size(cover.center(), vec2(30.0, 30.0)));
+                }
+                Phase::Playing | Phase::Closing => {
+                    // En jeu : chrono ; après la partie : durée jouée.
+                    let secs = match s.phase {
+                        Phase::Playing => s.since.elapsed().as_secs(),
+                        _ => s.played.unwrap_or(0),
+                    };
+                    painter.text(
+                        cover.center(),
+                        Align2::CENTER_CENTER,
+                        clock(secs),
+                        FontId::monospace(20.0),
+                        TEXT,
+                    );
+                }
+            }
+        } else if hovered {
+            painter.rect_filled(
+                cover,
+                CornerRadius::same(RADIUS),
+                Color32::from_black_alpha((110.0 * anim) as u8),
             );
+            play_button(painter, cover.center(), 28.0 * (0.85 + 0.15 * anim));
         }
+        let border = match session.map(|s| s.phase) {
+            Some(p) => Stroke::new(2.0, phase_color(p)),
+            None if hovered => Stroke::new(2.0, ACCENT),
+            None => Stroke::new(1.0, Color32::from_white_alpha(14)),
+        };
         painter.rect_stroke(
             cover,
             CornerRadius::same(RADIUS),
-            if hovered {
-                Stroke::new(2.0, ACCENT)
-            } else {
-                Stroke::new(1.0, Color32::from_white_alpha(14))
-            },
+            border,
             StrokeKind::Inside,
         );
 
@@ -634,12 +1220,20 @@ impl PlayNowApp {
         if resp.clicked() {
             actions.push(Action::Launch(game.id.clone()));
         }
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(game_tooltip(game));
         resp.context_menu(|ui| {
-            ui.set_min_width(220.0);
+            ui.set_min_width(230.0);
             ui.label(RichText::new(&game.name).strong());
+            ui.label(RichText::new(game_tooltip(game)).size(12.0).color(MUTED));
             ui.separator();
-            if ui.button("▶  Jouer").clicked() {
+            if session.is_some() {
+                if ui.button("⏹  Arrêter le suivi").clicked() {
+                    actions.push(Action::StopTracking(game.id.clone()));
+                    ui.close();
+                }
+            } else if ui.button("▶  Jouer").clicked() {
                 actions.push(Action::Launch(game.id.clone()));
                 ui.close();
             }
@@ -662,6 +1256,8 @@ impl PlayNowApp {
         });
     }
 
+    // ------------------------------------------------------------ sélecteur de jaquette
+
     fn picker_window(&mut self, ctx: &egui::Context) {
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -675,7 +1271,7 @@ impl PlayNowApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([760.0, 560.0])
+            .default_size([780.0, 580.0])
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -704,9 +1300,7 @@ impl PlayNowApp {
                                 ui.label("Recherche en cours…");
                             });
                         } else if let Some(err) = &picker.error {
-                            ui.label(RichText::new(err).color(Color32::from_rgb(255, 140, 120)));
-                        } else if picker.candidates.is_empty() {
-                            ui.label(RichText::new("Aucun résultat.").color(MUTED));
+                            ui.label(RichText::new(err).color(RED));
                         }
                         let tw = 120.0;
                         let th = (tw * format.aspect()).round();
@@ -717,11 +1311,11 @@ impl PlayNowApp {
                                     ui.allocate_exact_size(vec2(tw, th), Sense::click());
                                 if ui.is_rect_visible(rect) {
                                     ui.painter().rect_filled(rect, CornerRadius::same(8), CARD);
-                                    let img = egui::Image::new(c.thumb.as_str())
+                                    egui::Image::new(c.thumb.as_str())
                                         .corner_radius(CornerRadius::same(8))
                                         .maintain_aspect_ratio(false)
-                                        .show_loading_spinner(true);
-                                    img.paint_at(ui, rect);
+                                        .show_loading_spinner(true)
+                                        .paint_at(ui, rect);
                                     let stroke = if resp.hovered() {
                                         Stroke::new(2.0, ACCENT)
                                     } else if i == 0 {
@@ -735,19 +1329,34 @@ impl PlayNowApp {
                                         stroke,
                                         StrokeKind::Inside,
                                     );
+                                    badge(
+                                        ui.painter(),
+                                        rect.left_bottom() + vec2(5.0, -22.0),
+                                        c.origin,
+                                        Color32::from_black_alpha(170),
+                                    );
                                 }
+                                let tip = if i == 0 {
+                                    format!("{} (choix par défaut)", c.origin)
+                                } else {
+                                    c.origin.to_string()
+                                };
                                 let resp = resp
-                                    .on_hover_text(if i == 0 {
-                                        format!("{} (choix par défaut)", c.origin)
-                                    } else {
-                                        c.origin.to_string()
-                                    })
+                                    .on_hover_text(tip)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if resp.clicked() {
                                     chosen = Some(c.url.clone());
                                 }
                             }
                         });
+                        if !picker.loading && !picker.notes.is_empty() && picker.error.is_none() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(picker.notes.join(" · "))
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
+                        }
                     });
 
                 ui.add_space(8.0);
@@ -815,110 +1424,350 @@ impl PlayNowApp {
         }
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.show_settings {
-            return;
-        }
-        let before = self.settings.clone();
-        let mut open = true;
-        let mut refetch = false;
+    // ------------------------------------------------------------ paramètres
 
-        egui::Window::new("Réglages")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(460.0)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.heading("Jaquettes");
-                ui.horizontal(|ui| {
-                    ui.label("Format :");
-                    egui::ComboBox::from_id_salt("format")
-                        .selected_text(self.settings.cover_format.label())
-                        .show_ui(ui, |ui| {
-                            for f in CoverFormat::ALL {
-                                ui.selectable_value(&mut self.settings.cover_format, f, f.label());
-                            }
-                        });
-                });
-                ui.checkbox(
-                    &mut self.settings.auto_covers,
-                    "Chercher automatiquement une jaquette pour les nouveaux jeux",
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Clé API SteamGridDB :");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.sgdb_key)
-                            .password(true)
-                            .desired_width(220.0),
+    fn settings_view(&mut self, ui: &mut egui::Ui, page: SettingsPage) {
+        page_title(ui, page.label());
+        let tray_ok = self.tray.is_some();
+        let s = &mut self.settings;
+        match page {
+            SettingsPage::General => {
+                group(ui, "Démarrage", |ui| {
+                    let label = if cfg!(windows) {
+                        "Démarrer PlayNow avec Windows"
+                    } else {
+                        "Démarrer PlayNow à l'ouverture de la session"
+                    };
+                    ui.checkbox(&mut s.autostart, label);
+                    ui.add_enabled(
+                        s.autostart && s.tray_enabled,
+                        egui::Checkbox::new(
+                            &mut s.start_minimized,
+                            "Démarrer caché dans la zone de notification",
+                        ),
                     );
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Gratuite, nécessaire pour les jeux non-Steam :")
-                            .size(12.0)
-                            .color(MUTED),
+                group(ui, "Zone de notification", |ui| {
+                    ui.checkbox(
+                        &mut s.tray_enabled,
+                        "Afficher l'icône de PlayNow dans la zone de notification",
                     );
-                    ui.hyperlink_to(
-                        RichText::new("obtenir une clé").size(12.0),
-                        "https://www.steamgriddb.com/profile/preferences/api",
+                    ui.add_enabled(
+                        s.tray_enabled,
+                        egui::Checkbox::new(
+                            &mut s.close_to_tray,
+                            "Fermer la fenêtre la cache au lieu de quitter PlayNow",
+                        ),
+                    );
+                    hint(
+                        ui,
+                        "Le menu de l'icône permet de rouvrir PlayNow, de relancer un jeu récent ou de quitter.",
+                    );
+                    if s.tray_enabled && !tray_ok {
+                        ui.label(
+                            RichText::new(
+                                "L'icône n'a pas pu être créée sur ce bureau (sous GNOME, il faut l'extension « AppIndicator »).",
+                            )
+                            .color(ORANGE)
+                            .size(12.0),
+                        );
+                    }
+                });
+            }
+            SettingsPage::Games => {
+                group(ui, "Quand un jeu démarre", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Fenêtre de PlayNow :");
+                        egui::ComboBox::from_id_salt("on_start")
+                            .selected_text(s.on_game_start.label())
+                            .width(260.0)
+                            .show_ui(ui, |ui| {
+                                for a in GameStartAction::ALL {
+                                    let enabled = a != GameStartAction::ZoneNotification || tray_ok;
+                                    ui.add_enabled_ui(enabled, |ui| {
+                                        ui.selectable_value(&mut s.on_game_start, a, a.label());
+                                    });
+                                }
+                            });
+                    });
+                    ui.checkbox(
+                        &mut s.restore_on_game_end,
+                        "Réafficher PlayNow quand la partie est terminée",
                     );
                 });
-                if ui
-                    .button("Re-télécharger les jaquettes automatiques")
-                    .clicked()
-                {
-                    refetch = true;
+                group(ui, "Comment ça marche", |ui| {
+                    hint(
+                        ui,
+                        "1. PlayNow démarre le jeu via son launcher.\n\
+                         2. Il attend que le jeu apparaisse (jusqu'à 5 minutes, le temps d'une mise à jour).\n\
+                         3. Il mesure le temps de jeu tant que le jeu tourne.\n\
+                         4. Quand le jeu se ferme, il ferme le launcher après le délai choisi \
+                         dans les Intégrations (annulable depuis le bandeau).",
+                    );
+                });
+            }
+            SettingsPage::Appearance => {
+                group(ui, "Thème", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Thème :");
+                        egui::ComboBox::from_id_salt("theme")
+                            .selected_text(s.theme.label())
+                            .show_ui(ui, |ui| {
+                                for t in Theme::ALL {
+                                    ui.selectable_value(&mut s.theme, t, t.label());
+                                }
+                            });
+                    });
+                    hint(ui, "D'autres thèmes arriveront dans une prochaine version.");
+                });
+                group(ui, "Bibliothèque", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Taille des jaquettes :");
+                        ui.add(
+                            egui::Slider::new(&mut s.card_width, 110.0..=260.0).show_value(false),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Format des jaquettes :");
+                        egui::ComboBox::from_id_salt("format")
+                            .selected_text(s.cover_format.label())
+                            .show_ui(ui, |ui| {
+                                for f in CoverFormat::ALL {
+                                    ui.selectable_value(&mut s.cover_format, f, f.label());
+                                }
+                            });
+                    });
+                    hint(
+                        ui,
+                        "Changer de format remplace les jaquettes automatiques (pas celles que tu as choisies).",
+                    );
+                });
+            }
+            SettingsPage::Covers => {
+                let mut missing = false;
+                let mut refetch = false;
+                group(ui, "Recherche automatique", |ui| {
+                    ui.checkbox(
+                        &mut s.auto_covers,
+                        "Chercher une jaquette pour chaque nouveau jeu",
+                    );
+                    ui.checkbox(
+                        &mut s.web_search,
+                        "Autoriser la recherche d'images sur Internet",
+                    );
+                    hint(
+                        ui,
+                        "Ordre de recherche : image officielle Steam (jeux Steam), puis la boutique Steam \
+                         par nom (jeux Epic, GOG…), puis SteamGridDB si une clé est configurée, puis une \
+                         recherche d'images « nom du jeu cover » au format choisi. La première image \
+                         trouvée est appliquée.",
+                    );
+                });
+                group(ui, "Actions", |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Chercher les jaquettes manquantes").clicked() {
+                            missing = true;
+                        }
+                        if ui
+                            .button("Re-télécharger les jaquettes automatiques")
+                            .clicked()
+                        {
+                            refetch = true;
+                        }
+                    });
+                    hint(
+                        ui,
+                        "Les jaquettes que tu as choisies toi-même ne sont jamais remplacées.",
+                    );
+                });
+                if missing {
+                    self.auto_tried.clear();
+                    self.queue_auto_covers();
+                    self.notify(NoticeKind::Info, "Recherche des jaquettes manquantes…");
                 }
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.heading("Après la partie");
-                for s in Source::ALL {
-                    let v = self.settings.close_launcher.entry(s).or_insert(false);
-                    ui.checkbox(v, format!("Fermer {} automatiquement", s.label()));
-                }
-                ui.checkbox(
-                    &mut self.settings.close_only_if_started_by_us,
-                    "Seulement si le launcher n'était pas déjà ouvert avant",
-                );
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.label(
-                    RichText::new(format!("Données : {}", config::data_dir().display()))
-                        .size(11.0)
-                        .color(MUTED),
-                );
-            });
-
-        if before.cover_format != self.settings.cover_format || refetch {
-            // Nouveau format : on remplace les jaquettes automatiques (pas les tiennes).
-            for g in self.games.iter_mut().filter(|g| !g.cover_custom) {
-                if let Some(old) = g.cover.take() {
-                    covers::remove_cached(&old);
+                if refetch {
+                    self.refetch_auto_covers();
+                    self.notify(NoticeKind::Info, "Re-téléchargement des jaquettes…");
                 }
             }
-            self.auto_tried.clear();
-            config::save_library(&self.games);
-            self.queue_auto_covers();
-        } else if before.sgdb_key != self.settings.sgdb_key && !self.settings.sgdb_key.is_empty() {
-            self.auto_tried.clear();
-            self.queue_auto_covers();
+            SettingsPage::About => {
+                group(ui, "PlayNow", |ui| {
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.hyperlink_to(
+                        "Code source sur GitHub",
+                        "https://github.com/NayxYann/PlayNow",
+                    );
+                });
+                group(ui, "Données", |ui| {
+                    ui.label(
+                        RichText::new(config::data_dir().display().to_string())
+                            .monospace()
+                            .color(MUTED),
+                    );
+                    if ui.button("📁 Ouvrir le dossier").clicked() {
+                        let _ = open::that_detached(config::data_dir());
+                    }
+                });
+            }
         }
-        if before != self.settings {
-            config::save_settings(&self.settings);
+    }
+
+    fn integrations_view(&mut self, ui: &mut egui::Ui, page: IntegrationPage) {
+        match page {
+            IntegrationPage::Launcher(source) => {
+                let count = self.games.iter().filter(|g| g.source == source).count();
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(6.0, 26.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, CornerRadius::same(3), source.color());
+                    ui.label(
+                        RichText::new(source.label())
+                            .size(24.0)
+                            .strong()
+                            .color(TEXT),
+                    );
+                });
+                ui.label(RichText::new(source.description()).color(MUTED));
+                ui.add_space(12.0);
+
+                let integ = self.settings.integration_mut(source);
+                group(ui, "Bibliothèque", |ui| {
+                    ui.checkbox(
+                        &mut integ.enabled,
+                        format!("Importer les jeux de {}", source.label()),
+                    );
+                    let status = if !integ.enabled {
+                        "Intégration désactivée.".to_string()
+                    } else if count == 0 {
+                        "Aucun jeu trouvé pour l'instant.".to_string()
+                    } else {
+                        format!("{count} jeu(x) importé(s).")
+                    };
+                    hint(ui, &status);
+                });
+                let name = source.label();
+                group(ui, "Après la partie", |ui| {
+                    ui.add_enabled_ui(integ.enabled, |ui| {
+                        ui.checkbox(
+                            &mut integ.close_launcher,
+                            format!("Fermer {name} automatiquement"),
+                        );
+                        ui.add_enabled_ui(integ.close_launcher, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Délai avant la fermeture :");
+                                ui.add(
+                                    egui::DragValue::new(&mut integ.close_delay_secs)
+                                        .range(0..=600)
+                                        .suffix(" s")
+                                        .speed(0.5),
+                                );
+                            });
+                            hint(
+                                ui,
+                                "Laisse le temps au launcher de synchroniser les sauvegardes dans le cloud. \
+                                 Un bandeau permet d'annuler pendant le compte à rebours.",
+                            );
+                            ui.checkbox(
+                                &mut integ.only_if_started_by_us,
+                                format!("Seulement si {name} n'était pas déjà ouvert avant le lancement"),
+                            );
+                        });
+                    });
+                });
+            }
+            IntegrationPage::SteamGridDb => {
+                page_title(ui, "SteamGridDB");
+                ui.label(
+                    RichText::new(
+                        "Base de jaquettes faites par la communauté. Facultative : sans clé, PlayNow \
+                         utilise Steam et la recherche d'images sur Internet.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(12.0);
+                let mut key_done = false;
+                group(ui, "Clé API", |ui| {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.sgdb_key)
+                                .password(true)
+                                .hint_text("colle ta clé ici")
+                                .desired_width(320.0),
+                        );
+                        key_done = r.lost_focus() && !self.settings.sgdb_key.trim().is_empty();
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Clé gratuite :").size(12.0).color(MUTED));
+                        ui.hyperlink_to(
+                            RichText::new("steamgriddb.com → Préférences → API").size(12.0),
+                            "https://www.steamgriddb.com/profile/preferences/api",
+                        );
+                    });
+                });
+                if key_done {
+                    self.auto_tried.clear();
+                    self.queue_auto_covers();
+                }
+            }
         }
-        if !open {
-            self.show_settings = false;
-        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            if let Some(n) = &self.notice {
+                let color = match n.kind {
+                    NoticeKind::Info => MUTED,
+                    NoticeKind::Success => GREEN,
+                    NoticeKind::Error => RED,
+                };
+                ui.label(RichText::new(&n.text).size(12.5).color(color));
+                if ui.small_button("✕").clicked() {
+                    self.notice = None;
+                }
+            } else if self.scan_rx.is_some() {
+                ui.label(
+                    RichText::new("Recherche des jeux installés…")
+                        .size(12.5)
+                        .color(MUTED),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let covers_left = self.auto_pending.len();
+                let mut text = format!("{} jeux", self.games.len());
+                if covers_left > 0 {
+                    text = format!("{covers_left} jaquette(s) en recherche · {text}");
+                }
+                ui.label(RichText::new(text).size(12.0).color(MUTED));
+            });
+        });
     }
 }
 
 impl eframe::App for PlayNowApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Appelé aussi quand la fenêtre est cachée : les événements des parties
+    /// et de la zone de notification sont traités même sans affichage.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
+
+        // Fermer la fenêtre = la cacher, si c'est réglé ainsi.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.settings.close_to_tray
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide_window();
+        }
+
+        // Rafraîchit les chronomètres sans dépendre de la souris.
+        if !self.sessions.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if self.scan_rx.is_some() || !self.auto_pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
         egui::Panel::top("top")
@@ -937,13 +1786,9 @@ impl eframe::App for PlayNowApp {
                     .fill(PANEL)
                     .inner_margin(egui::Margin::symmetric(14, 4)),
             )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(&self.status).size(12.5).color(MUTED));
-                });
-            });
+            .show(ui, |ui| self.status_bar(ui));
 
-        egui::Panel::left("sources")
+        egui::Panel::left("side")
             .exact_size(210.0)
             .frame(
                 egui::Frame::new()
@@ -952,92 +1797,168 @@ impl eframe::App for PlayNowApp {
             )
             .show(ui, |ui| self.sidebar(ui));
 
+        let view = self.view;
         let actions = egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(24, 8)),
+                    .inner_margin(egui::Margin::symmetric(24, 12)),
             )
-            .show(ui, |ui| self.library(ui))
+            .show(ui, |ui| match view {
+                View::Library => self.library(ui),
+                View::Settings(page) => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.settings_view(ui, page));
+                    Vec::new()
+                }
+                View::Integrations(page) => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.integrations_view(ui, page));
+                    Vec::new()
+                }
+            })
             .inner;
 
         for a in actions {
             self.apply(a);
         }
         self.picker_window(&ctx);
-        self.settings_window(&ctx);
-
-        // Rafraîchit l'état « en cours » sans dépendre de la souris.
-        if !self.running.is_empty() || self.scan_rx.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
+        self.on_settings_changed();
     }
+}
+
+// ---------------------------------------------------------------- textes
+
+fn first_available() -> Source {
+    Source::ALL
+        .into_iter()
+        .find(|s| s.available())
+        .unwrap_or(Source::Steam)
+}
+
+fn phase_color(p: Phase) -> Color32 {
+    match p {
+        Phase::Waiting => ACCENT,
+        Phase::Playing => GREEN,
+        Phase::Ended | Phase::Closing => ORANGE,
+    }
+}
+
+fn phase_text(s: &Session) -> (String, Color32) {
+    let launcher = s.source.label();
+    let text = match s.phase {
+        Phase::Waiting => format!("Lancement via {launcher}… en attente du jeu"),
+        Phase::Playing => "En cours".to_string(),
+        Phase::Ended => "Partie terminée".to_string(),
+        Phase::Closing => format!("Partie terminée · fermeture de {launcher} dans"),
+    };
+    (text, phase_color(s.phase))
+}
+
+/// 75 → « 1:15 », 3725 → « 1:02:05 »
+fn clock(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+fn human_duration(seconds: u64) -> String {
+    let m = seconds / 60;
+    if m < 1 {
+        "moins d'une minute".into()
+    } else if m < 60 {
+        format!("{m} min")
+    } else {
+        format!("{} h {:02}", m / 60, m % 60)
+    }
+}
+
+fn relative_day(ts: u64) -> String {
+    let days = now_unix().saturating_sub(ts) / 86_400;
+    match days {
+        0 => "aujourd'hui".into(),
+        1 => "hier".into(),
+        d if d < 30 => format!("il y a {d} jours"),
+        d if d < 365 => format!("il y a {} mois", d / 30),
+        d => format!("il y a {} an(s)", d / 365),
+    }
+}
+
+fn game_tooltip(g: &Game) -> String {
+    let played = if g.playtime_secs > 0 {
+        human_duration(g.playtime_secs)
+    } else {
+        "jamais mesuré".into()
+    };
+    let last = g
+        .last_played
+        .map(relative_day)
+        .unwrap_or_else(|| "jamais".into());
+    format!("Temps de jeu : {played} · Dernière partie : {last}")
 }
 
 // ---------------------------------------------------------------- dessin
 
-fn apply_theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = Color32::from_rgb(26, 29, 38);
-    v.extreme_bg_color = Color32::from_rgb(12, 14, 19);
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(10);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
-    v.hyperlink_color = ACCENT;
-    for w in [
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        w.corner_radius = CornerRadius::same(8);
+fn apply_theme(ctx: &egui::Context, theme: Theme) {
+    match theme {
+        Theme::Sombre => {
+            let mut v = egui::Visuals::dark();
+            v.panel_fill = PANEL;
+            v.window_fill = SECTION;
+            v.extreme_bg_color = Color32::from_rgb(12, 14, 19);
+            v.window_corner_radius = CornerRadius::same(12);
+            v.menu_corner_radius = CornerRadius::same(10);
+            v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
+            v.hyperlink_color = ACCENT;
+            for w in [
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.active,
+                &mut v.widgets.open,
+            ] {
+                w.corner_radius = CornerRadius::same(8);
+            }
+            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(36, 40, 52);
+            v.widgets.hovered.weak_bg_fill = Color32::from_rgb(46, 52, 68);
+            ctx.set_visuals(v);
+        }
     }
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(36, 40, 52);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(46, 52, 68);
-    ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.spacing.button_padding = vec2(12.0, 6.0);
-        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.item_spacing = vec2(8.0, 7.0);
     });
 }
 
-/// Peint la jaquette en mode « remplir » (recadrée au centre, coins arrondis).
-/// Renvoie faux si l'image n'est pas (encore) disponible.
-fn paint_cover(ui: &egui::Ui, rect: Rect, path: &std::path::Path) -> bool {
-    let uri = format!("file://{}", path.display());
-    match ui
-        .ctx()
-        .try_load_texture(&uri, egui::TextureOptions::LINEAR, SizeHint::default())
-    {
-        Ok(TexturePoll::Ready { texture }) => {
-            let img = texture.size;
-            if img.x <= 0.0 || img.y <= 0.0 {
-                return false;
-            }
-            let target = rect.width() / rect.height();
-            let actual = img.x / img.y;
-            let uv = if actual > target {
-                let f = target / actual;
-                Rect::from_min_max(
-                    Pos2::new((1.0 - f) / 2.0, 0.0),
-                    Pos2::new((1.0 + f) / 2.0, 1.0),
-                )
-            } else {
-                let f = actual / target;
-                Rect::from_min_max(
-                    Pos2::new(0.0, (1.0 - f) / 2.0),
-                    Pos2::new(1.0, (1.0 + f) / 2.0),
-                )
-            };
-            ui.painter().add(
-                RectShape::filled(rect, CornerRadius::same(RADIUS), Color32::WHITE)
-                    .with_texture(texture.id, uv),
-            );
-            true
-        }
-        _ => false,
+/// Peint une texture en mode « remplir » (recadrée au centre, coins arrondis).
+fn paint_texture(ui: &egui::Ui, rect: Rect, texture: &TextureHandle, radius: u8) {
+    let img = texture.resolution_vec2();
+    if img.x <= 0.0 || img.y <= 0.0 {
+        return;
     }
+    let target = rect.width() / rect.height();
+    let actual = img.x / img.y;
+    let uv = if actual > target {
+        let f = target / actual;
+        Rect::from_min_max(
+            Pos2::new((1.0 - f) / 2.0, 0.0),
+            Pos2::new((1.0 + f) / 2.0, 1.0),
+        )
+    } else {
+        let f = actual / target;
+        Rect::from_min_max(
+            Pos2::new(0.0, (1.0 - f) / 2.0),
+            Pos2::new(1.0, (1.0 + f) / 2.0),
+        )
+    };
+    ui.painter().add(
+        RectShape::filled(rect, CornerRadius::same(radius), Color32::WHITE)
+            .with_texture(texture.id(), uv),
+    );
 }
 
 /// Carte sans jaquette : fond teinté de la couleur de la source + nom du jeu.
@@ -1082,21 +2003,59 @@ fn badge(painter: &egui::Painter, pos: Pos2, text: &str, color: Color32) {
     painter.galley(pos + vec2(6.0, 3.0), galley, Color32::WHITE);
 }
 
-fn section_title(ui: &mut egui::Ui, title: &str, count: usize, color: Color32) {
+fn section_title(ui: &mut egui::Ui, title: &str, count: Option<usize>, color: Color32) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
         ui.painter().rect_filled(r, CornerRadius::same(2), color);
         ui.label(RichText::new(title).size(19.0).strong().color(TEXT));
-        ui.label(RichText::new(count.to_string()).size(14.0).color(MUTED));
+        if let Some(n) = count {
+            ui.label(RichText::new(n.to_string()).size(14.0).color(MUTED));
+        }
     });
     ui.add_space(8.0);
+}
+
+fn page_title(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+    ui.add_space(10.0);
+}
+
+/// Bloc de réglages encadré, avec un titre.
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SECTION)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().min(720.0));
+            ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+            ui.add_space(4.0);
+            add(ui);
+        });
+    ui.add_space(12.0);
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(MUTED));
+}
+
+fn side_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(MUTED).strong());
+    ui.add_space(6.0);
+}
+
+fn back_link(ui: &mut egui::Ui, view: &mut View) {
+    if sidebar_item(ui, false, "← Bibliothèque", None, MUTED).clicked() {
+        *view = View::Library;
+    }
+    ui.add_space(14.0);
 }
 
 fn sidebar_item(
     ui: &mut egui::Ui,
     selected: bool,
     label: &str,
-    count: usize,
+    count: Option<usize>,
     color: Color32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
@@ -1123,23 +2082,27 @@ fn sidebar_item(
             Color32::from_rgb(200, 204, 214)
         },
     );
-    painter.text(
-        Pos2::new(rect.right() - 10.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        count.to_string(),
-        FontId::proportional(13.0),
-        MUTED,
-    );
+    if let Some(count) = count {
+        painter.text(
+            Pos2::new(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            FontId::proportional(13.0),
+            MUTED,
+        );
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn duration(seconds: u64) -> String {
-    let m = seconds / 60;
-    if m < 1 {
-        "moins d'une minute".into()
-    } else if m < 60 {
-        format!("{m} min")
-    } else {
-        format!("{} h {:02}", m / 60, m % 60)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textes() {
+        assert_eq!(clock(75), "1:15");
+        assert_eq!(clock(3725), "1:02:05");
+        assert_eq!(human_duration(30), "moins d'une minute");
+        assert_eq!(human_duration(3720), "1 h 02");
     }
 }

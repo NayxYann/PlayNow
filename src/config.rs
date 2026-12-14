@@ -2,13 +2,17 @@
 //!
 //! - Windows : %APPDATA%\PlayNow
 //! - Linux   : ~/.local/share/PlayNow
+//!
+//! Les réglages sont séparés en deux familles, comme dans Playnite :
+//! - l'application elle-même (démarrage, fenêtre, apparence, jaquettes) ;
+//! - `Settings::integrations` : un bloc par launcher (import, fermeture automatique…) + SteamGridDB.
 
 use crate::model::{Game, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Format de jaquette recherché (filtre de dimensions SteamGridDB + forme des cartes).
+/// Format de jaquette recherché (filtre de dimensions + forme des cartes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CoverFormat {
     /// Boîte verticale 2:3 (600×900), comme Playnite / Steam.
@@ -52,46 +56,160 @@ impl CoverFormat {
             CoverFormat::Carre => 1.0,
         }
     }
+
+    /// Une image convient-elle à ce format ? (tolérance large : les jaquettes du web varient)
+    pub fn accepts(self, width: u32, height: u32) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let r = height as f32 / width as f32;
+        match self {
+            CoverFormat::Portrait => (1.2..=1.8).contains(&r),
+            CoverFormat::Paysage => (0.3..=0.75).contains(&r),
+            CoverFormat::Carre => (0.85..=1.18).contains(&r),
+        }
+    }
+}
+
+/// Que faire de la fenêtre de PlayNow quand un jeu démarre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GameStartAction {
+    Rien,
+    #[default]
+    Reduire,
+    ZoneNotification,
+}
+
+impl GameStartAction {
+    pub const ALL: [GameStartAction; 3] = [
+        GameStartAction::Rien,
+        GameStartAction::Reduire,
+        GameStartAction::ZoneNotification,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameStartAction::Rien => "Ne rien faire",
+            GameStartAction::Reduire => "Réduire la fenêtre",
+            GameStartAction::ZoneNotification => "Cacher dans la zone de notification",
+        }
+    }
+}
+
+/// Thème de l'interface. Un seul pour l'instant, la structure est prête pour en ajouter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Theme {
+    #[default]
+    Sombre,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 1] = [Theme::Sombre];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Sombre => "Sombre",
+        }
+    }
+}
+
+/// Réglages d'une intégration (un launcher).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Integration {
+    /// Importer les jeux de ce launcher.
+    pub enabled: bool,
+    /// Fermer le launcher après la partie.
+    pub close_launcher: bool,
+    /// Délai avant la fermeture, en secondes (laisse le temps à la synchro cloud).
+    pub close_delay_secs: u32,
+    /// Ne fermer le launcher que s'il n'était pas déjà ouvert avant le lancement.
+    pub only_if_started_by_us: bool,
+}
+
+impl Default for Integration {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            close_launcher: true,
+            close_delay_secs: 10,
+            only_if_started_by_us: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Clé API SteamGridDB (gratuite) pour chercher les jaquettes des jeux non-Steam.
-    pub sgdb_key: String,
+    // --- Général
+    /// Lancer PlayNow à l'ouverture de la session.
+    pub autostart: bool,
+    /// Au démarrage automatique, rester caché dans la zone de notification.
+    pub start_minimized: bool,
+    /// Afficher l'icône dans la zone de notification.
+    pub tray_enabled: bool,
+    /// Le bouton « fermer » cache la fenêtre au lieu de quitter.
+    pub close_to_tray: bool,
+
+    // --- Lancement des jeux
+    pub on_game_start: GameStartAction,
+    /// Réafficher PlayNow quand la partie est finie.
+    pub restore_on_game_end: bool,
+
+    // --- Apparence
+    pub theme: Theme,
     pub cover_format: CoverFormat,
-    /// Chercher automatiquement une jaquette pour les nouveaux jeux.
-    pub auto_covers: bool,
-    /// Fermer le launcher après la partie, par source.
-    pub close_launcher: BTreeMap<Source, bool>,
-    /// Ne fermer le launcher que si c'est PlayNow qui l'a ouvert.
-    pub close_only_if_started_by_us: bool,
     /// Largeur des cartes en points.
     pub card_width: f32,
+
+    // --- Jaquettes
+    /// Chercher automatiquement une jaquette pour les nouveaux jeux.
+    pub auto_covers: bool,
+    /// Autoriser la recherche d'images sur le web (« nom du jeu cover »).
+    pub web_search: bool,
+
+    // --- Intégrations
+    pub integrations: BTreeMap<Source, Integration>,
+    /// Clé API SteamGridDB (facultative).
+    pub sgdb_key: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let mut close = BTreeMap::new();
-        close.insert(Source::Steam, false);
-        close.insert(Source::Epic, true);
-        close.insert(Source::Gog, true);
-        close.insert(Source::Heroic, true);
-        close.insert(Source::Lutris, true);
+        let mut integrations = BTreeMap::new();
+        for s in Source::ALL {
+            let mut i = Integration::default();
+            // Steam sert souvent à autre chose (amis, chat) : on le laisse ouvert par défaut.
+            if s == Source::Steam {
+                i.close_launcher = false;
+            }
+            integrations.insert(s, i);
+        }
         Self {
-            sgdb_key: String::new(),
+            autostart: false,
+            start_minimized: true,
+            tray_enabled: true,
+            close_to_tray: false,
+            on_game_start: GameStartAction::Reduire,
+            restore_on_game_end: true,
+            theme: Theme::Sombre,
             cover_format: CoverFormat::Portrait,
-            auto_covers: true,
-            close_launcher: close,
-            close_only_if_started_by_us: true,
             card_width: 160.0,
+            auto_covers: true,
+            web_search: true,
+            integrations,
+            sgdb_key: String::new(),
         }
     }
 }
 
 impl Settings {
-    pub fn closes(&self, source: Source) -> bool {
-        self.close_launcher.get(&source).copied().unwrap_or(false)
+    pub fn integration(&self, source: Source) -> Integration {
+        self.integrations.get(&source).cloned().unwrap_or_default()
+    }
+
+    pub fn integration_mut(&mut self, source: Source) -> &mut Integration {
+        self.integrations.entry(source).or_default()
     }
 }
 

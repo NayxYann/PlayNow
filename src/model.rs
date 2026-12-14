@@ -23,6 +23,25 @@ impl Source {
         Source::Lutris,
     ];
 
+    /// Launchers gérés sur ce système d'exploitation.
+    pub fn available(self) -> bool {
+        match self {
+            Source::Steam | Source::Heroic => true,
+            Source::Epic | Source::Gog => cfg!(windows),
+            Source::Lutris => cfg!(target_os = "linux"),
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Source::Steam => "Jeux installés dans toutes les bibliothèques Steam.",
+            Source::Epic => "Jeux installés avec l'Epic Games Launcher.",
+            Source::Gog => "Jeux GOG installés (lancés directement, sans GOG Galaxy).",
+            Source::Heroic => "Jeux Epic et GOG installés avec Heroic Games Launcher.",
+            Source::Lutris => "Jeux installés avec Lutris (hors jeux Steam, déjà importés).",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Source::Steam => "Steam",
@@ -90,6 +109,9 @@ pub struct Game {
     /// Horodatage Unix de la dernière partie.
     #[serde(default)]
     pub last_played: Option<u64>,
+    /// Temps de jeu total mesuré par PlayNow, en secondes.
+    #[serde(default)]
+    pub playtime_secs: u64,
 }
 
 pub fn now_unix() -> u64 {
