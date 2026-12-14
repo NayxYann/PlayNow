@@ -341,6 +341,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     fn noms(rx: std::sync::mpsc::Receiver<RunEvent>) -> Vec<String> {
         rx.iter()
             .map(|e| {

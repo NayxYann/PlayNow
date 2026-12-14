@@ -152,7 +152,7 @@ mod imp {
                 .map(|&size| {
                     // ksni attend de l'ARGB (octets dans l'ordre A, R, G, B).
                     let mut data = crate::icon::rgba(size);
-                    for px in data.chunks_exact_mut(4) {
+                    for px in data.as_chunks_mut::<4>().0 {
                         px.rotate_right(1);
                     }
                     ksni::Icon {
