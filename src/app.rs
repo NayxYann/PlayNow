@@ -238,7 +238,11 @@ pub struct PlayNowApp {
 }
 
 impl PlayNowApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        start_hidden: bool,
+        listener: Option<std::net::TcpListener>,
+    ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let settings = config::load_settings();
         fonts::install(&cc.egui_ctx);
@@ -314,6 +318,15 @@ impl PlayNowApp {
         // Le chemin de l'exécutable a pu changer (mise à jour, déplacement).
         if app.settings.autostart {
             let _ = autostart::set(true);
+        }
+        // Une autre ouverture de PlayNow demande à voir la fenêtre.
+        if let Some(listener) = listener {
+            let tx = app.tray_tx.clone();
+            let ctx = app.ctx.clone();
+            crate::instance::listen(listener, move || {
+                let _ = tx.send(TrayCommand::Show);
+                ctx.request_repaint();
+            });
         }
         app.start_scan();
         app
@@ -515,7 +528,7 @@ impl PlayNowApp {
         // Commandes de la zone de notification.
         while let Ok(cmd) = self.tray_rx.try_recv() {
             match cmd {
-                TrayCommand::Show => self.show_window(),
+                TrayCommand::Show => self.bring_to_front(),
                 TrayCommand::Toggle => {
                     if self.window_hidden || self.window_minimized {
                         self.show_window();

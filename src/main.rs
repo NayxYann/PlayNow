@@ -11,6 +11,7 @@ mod fonts;
 mod icon;
 #[allow(dead_code)] // toutes les icônes ne servent pas forcément
 mod icons;
+mod instance;
 mod model;
 mod porofessor;
 mod runner;
@@ -32,7 +33,7 @@ fn main() -> eframe::Result {
         let render = |size: u32| {
             icon::rgba(
                 size,
-                egui::Color32::from_rgb(88, 166, 255),
+                egui::Color32::from_rgb(59, 130, 246),
                 egui::Color32::WHITE,
             )
         };
@@ -81,11 +82,17 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // Une seule instance : une deuxième ouverture montre la fenêtre déjà ouverte et s'arrête.
+    let autostarted = args.iter().any(|a| a == autostart::AUTOSTART_ARG);
+    let listener = match instance::acquire(!autostarted) {
+        Some(instance::Instance::AlreadyRunning) => return Ok(()),
+        Some(instance::Instance::First(l)) => Some(l),
+        None => None,
+    };
+
     // Lancé à l'ouverture de session : on reste caché si c'est réglé ainsi.
     let settings = config::load_settings();
-    let start_hidden = args.iter().any(|a| a == autostart::AUTOSTART_ARG)
-        && settings.start_minimized
-        && settings.tray_enabled;
+    let start_hidden = autostarted && settings.start_minimized && settings.tray_enabled;
 
     // Icône de la fenêtre aux couleurs du thème (le mode « Système » est supposé sombre
     // ici ; l'icône est recolorée dès que la fenêtre connaît le vrai thème).
@@ -110,6 +117,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "PlayNow",
         options,
-        Box::new(move |cc| Ok(Box::new(app::PlayNowApp::new(cc, start_hidden)))),
+        Box::new(move |cc| Ok(Box::new(app::PlayNowApp::new(cc, start_hidden, listener)))),
     )
 }
