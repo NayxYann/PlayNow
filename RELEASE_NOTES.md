@@ -1,3 +1,30 @@
+## PlayNow 1.3
+
+### Nouveautés
+
+- **Page d'accueil au premier démarrage** : les jeux trouvés launcher par launcher, et un interrupteur pour choisir les intégrations à activer.
+- **Vraies icônes des launchers** dans Intégrations et dans la barre latérale : celles des programmes installés sur ton ordinateur (Steam, Epic, Battle.net…). Un launcher absent garde sa vignette de couleur.
+- **Désinstallation complète** : la désinstallation propose aussi d'effacer la bibliothèque, les jaquettes, les réglages et le journal.
+
+### Corrections
+
+- **Mise à jour avec PlayNow ouvert** : l'installeur arrête PlayNow complètement, même caché dans la zone de notification.
+- **Epic Games** : manifestes lus plus tolérants (marque BOM, catégories vides), jeux listés par le launcher sans manifeste repris en secours, détails dans le journal.
+
+### Plus léger
+
+- Images gardées en mémoire à la taille d'affichage (et non plus en pleine résolution), libérées quand la fenêtre est cachée ou réduite.
+- Aucun rafraîchissement de l'interface quand la fenêtre n'est pas visible ; aucune activité au repos.
+- Chargeurs d'images inutilisés retirés, exécutable optimisé (LTO).
+
+### Téléchargement
+
+- **Windows** : `PlayNow-Setup-1.3.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.2
 
 ### Nouvelles intégrations
@@ -11,13 +38,6 @@
 
 - Chaque intégration a sa vignette de couleur ; cartes plus compactes et résumé (intégrations actives, nombre de jeux).
 - Les intégrations sans jeux ou désactivées n'encombrent plus la barre latérale de la bibliothèque.
-
-### Téléchargement
-
-- **Windows (installeur)** : `PlayNow-Setup-1.2.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante ; tes jeux et réglages sont conservés.
-- **Windows (portable)** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe`.
-- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
-- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ---
 

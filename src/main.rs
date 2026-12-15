@@ -12,6 +12,7 @@ mod icon;
 #[allow(dead_code)] // toutes les icônes ne servent pas forcément
 mod icons;
 mod instance;
+mod launcher_icons;
 mod model;
 mod porofessor;
 mod runner;

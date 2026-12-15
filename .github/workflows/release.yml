@@ -53,13 +53,6 @@ jobs:
       - name: Compilation (release)
         run: cargo build --release
 
-      - name: Archive portable Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir dist
-          7z a dist/PlayNow-windows-x64.zip ./target/release/playnow.exe
-
       - name: Installeur Windows (Inno Setup)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -68,6 +61,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup --no-progress -y
           }
+          New-Item -ItemType Directory -Force dist | Out-Null
           & $iscc /Qp "/DAppVersion=${{ inputs.version }}" "/DSourceExe=$PWD\target\release\playnow.exe" "/DOutputDir=$PWD\dist" packaging\windows\playnow.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist

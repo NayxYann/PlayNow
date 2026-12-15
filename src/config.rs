@@ -134,6 +134,11 @@ pub struct Settings {
     /// Version du format des réglages (pour les migrations).
     pub version: u32,
 
+    /// Page d'accueil du premier démarrage passée. Vrai pour des réglages déjà existants
+    /// (mise à jour d'une ancienne version) : l'accueil n'apparaît qu'aux nouveaux.
+    #[serde(default = "yes")]
+    pub setup_done: bool,
+
     // --- Général
     /// Lancer PlayNow à l'ouverture de la session.
     pub autostart: bool,
@@ -208,6 +213,7 @@ impl Default for Settings {
             .collect();
         Self {
             version: SETTINGS_VERSION,
+            setup_done: false,
             autostart: false,
             start_minimized: true,
             tray_enabled: true,
@@ -226,6 +232,10 @@ impl Default for Settings {
             porofessor: PorofessorSettings::default(),
         }
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Une source inconnue (intégration retirée depuis) est ignorée au lieu d'empêcher la lecture
@@ -386,6 +396,13 @@ pub fn save_library(games: &[Game]) {
 #[cfg(test)]
 mod tests_ordre {
     use super::*;
+
+    #[test]
+    fn accueil_seulement_au_premier_demarrage() {
+        assert!(!Settings::default().setup_done);
+        let ancien: Settings = serde_json::from_str(r#"{"autostart":true}"#).unwrap();
+        assert!(ancien.setup_done);
+    }
 
     #[test]
     fn ordre_des_sources() {

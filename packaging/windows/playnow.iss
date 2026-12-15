@@ -1,4 +1,4 @@
-; Installeur Windows de PlayNow (Inno Setup 6).
+﻿; Installeur Windows de PlayNow (Inno Setup 6).
 ;
 ; Compilation : iscc /DAppVersion=1.0.0 /DSourceExe=..\..\target\release\playnow.exe packaging\windows\playnow.iss
 ;
@@ -41,8 +41,8 @@ UninstallDisplayName=PlayNow
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
-; Ferme PlayNow s'il tourne pendant une mise à jour ou une désinstallation.
-CloseApplications=force
+; PlayNow est arrêté par le script ([Code]) avant une mise à jour ou une désinstallation.
+CloseApplications=no
 RestartApplications=no
 
 [Languages]
@@ -63,10 +63,45 @@ Name: "{autodesktop}\PlayNow"; Filename: "{app}\playnow.exe"; Tasks: desktopicon
 Filename: "{app}\playnow.exe"; Description: "{cm:LaunchProgram,PlayNow}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// À la désinstallation, on retire le démarrage automatique que PlayNow a pu activer.
-// Les réglages et la bibliothèque (dossier %APPDATA%\PlayNow) sont conservés.
+var
+  RemoveData: Boolean;
+
+// PlayNow peut tourner caché dans la zone de notification : il ne répond alors pas à la
+// demande de fermeture de Windows. On l'arrête donc nous-mêmes avant d'installer ou de
+// désinstaller.
+procedure StopPlayNow();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM playnow.exe', '', SW_HIDE,
+    ewWaitUntilTerminated, Code);
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopPlayNow();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopPlayNow();
+  RemoveData := SuppressibleMsgBox(
+    'Supprimer aussi ta bibliothèque, tes jaquettes, tes réglages et le journal de PlayNow ?'
+    + #13#10#13#10 + 'Choisis « Non » pour les garder en vue d''une réinstallation.',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+  Result := True;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
+  begin
+    // Démarrage automatique que PlayNow a pu activer.
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PlayNow');
+    // Données de PlayNow (%APPDATA%\PlayNow) : bibliothèque, jaquettes, réglages, journal.
+    if RemoveData then
+      DelTree(ExpandConstant('{userappdata}\PlayNow'), True, True, True);
+  end;
 end;

@@ -75,15 +75,37 @@ impl CoverTextures {
         matches!(self.slots.get(path), Some(Slot::Loading))
     }
 
+    /// Libère toutes les images (fenêtre cachée) : elles sont rechargées à l'affichage.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
     /// Libère la mémoire d'une jaquette remplacée.
     pub fn forget(&mut self, path: &Path) {
         self.slots.remove(path);
     }
 }
 
+/// Taille maximale gardée en mémoire : de quoi rester net sur les plus grandes cartes, même
+/// sur un écran haute densité, sans garder les images en pleine résolution.
+const MAX_COVER: (u32, u32) = (420, 630);
+const MAX_ICON: u32 = 160;
+
 fn decode(path: &Path) -> Option<ColorImage> {
     let bytes = std::fs::read(path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut img = image::load_from_memory(&bytes).ok()?;
+    let icon = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("icone-"));
+    let (max_w, max_h) = if icon {
+        (MAX_ICON, MAX_ICON)
+    } else {
+        MAX_COVER
+    };
+    if img.width() > max_w || img.height() > max_h {
+        img = img.resize(max_w, max_h, image::imageops::FilterType::Triangle);
+    }
+    let img = img.into_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }

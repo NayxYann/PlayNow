@@ -226,6 +226,14 @@ impl MediaEditor {
 }
 
 /// Vignette d'une intégration : carré arrondi teinté avec ses lettres (pas de logo de marque).
+/// Icône d'une intégration : celle du launcher installé, sinon sa vignette.
+fn source_icon(ui: &egui::Ui, rect: Rect, source: Source, icons: &HashMap<Source, TextureHandle>) {
+    match icons.get(&source) {
+        Some(t) => paint_texture_fit(ui, rect, t, 0),
+        None => source_tile(ui.painter(), rect, source),
+    }
+}
+
 fn source_tile(painter: &egui::Painter, rect: Rect, source: Source) {
     let color = source.color();
     let radius = CornerRadius::same((rect.height() * 0.28) as u8);
@@ -302,6 +310,9 @@ pub struct PlayNowApp {
     auto_tried: HashSet<String>,
     auto_pending: HashSet<String>,
     textures: RefCell<CoverTextures>,
+    /// Icônes des launchers installés (page Intégrations), cherchées en arrière-plan.
+    launcher_icons: HashMap<Source, std::path::PathBuf>,
+    launcher_icons_rx: Option<Receiver<HashMap<Source, std::path::PathBuf>>>,
 
     tray: Option<Tray>,
     tray_tx: Sender<TrayCommand>,
@@ -347,7 +358,6 @@ impl PlayNowApp {
         start_hidden: bool,
         listener: Option<std::net::TcpListener>,
     ) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         let settings = config::load_settings();
         fonts::install(&cc.egui_ctx);
         let dark = theme::resolve_dark(&cc.egui_ctx, settings.theme_mode);
@@ -382,6 +392,8 @@ impl PlayNowApp {
             auto_tried: HashSet::new(),
             auto_pending: HashSet::new(),
             textures: RefCell::new(CoverTextures::new(cc.egui_ctx.clone())),
+            launcher_icons: HashMap::new(),
+            launcher_icons_rx: None,
             tray: None,
             tray_tx,
             tray_rx,
@@ -444,7 +456,49 @@ impl PlayNowApp {
             });
         }
         app.start_scan();
+        app.find_launcher_icons();
         app
+    }
+
+    /// Cherche les icônes des launchers installés (en arrière-plan : extraction des icônes
+    /// des programmes).
+    fn find_launcher_icons(&mut self) {
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let mc = self.minecraft_dir();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::launcher_icons::find_all(mc.as_deref()));
+            ctx.request_repaint();
+        });
+        self.launcher_icons_rx = Some(rx);
+    }
+
+    /// Logo de l'application (vraie icône, aux couleurs du thème).
+    fn ensure_logo(&mut self) {
+        let accent = icon_colors(&self.settings).0;
+        if self.logo.as_ref().is_none_or(|(c, _)| *c != accent) {
+            let size = 128;
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [size, size],
+                &crate::icon::rgba(size as u32, accent, Color32::WHITE),
+            );
+            let tex = self
+                .ctx
+                .load_texture("logo-playnow", image, egui::TextureOptions::LINEAR);
+            self.logo = Some((accent, tex));
+        }
+    }
+
+    /// Textures des icônes de launchers déjà chargées.
+    fn source_textures(&self) -> HashMap<Source, TextureHandle> {
+        let mut out = HashMap::new();
+        let mut textures = self.textures.borrow_mut();
+        for (source, path) in &self.launcher_icons {
+            if let Some(t) = textures.get(path) {
+                out.insert(*source, t.clone());
+            }
+        }
+        out
     }
 
     // ------------------------------------------------------------ outils
@@ -515,6 +569,8 @@ impl PlayNowApp {
     fn hide_window(&mut self) {
         self.ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         self.window_hidden = true;
+        // Rien n'est affiché : les images quittent la mémoire jusqu'au retour de la fenêtre.
+        self.textures.borrow_mut().clear();
     }
 
     fn start_scan(&mut self) {
@@ -634,10 +690,22 @@ impl PlayNowApp {
             && let Ok(fresh) = rx.try_recv()
         {
             self.scan_rx = None;
+            // Une intégration a pu être désactivée pendant la recherche (page d'accueil).
+            let fresh: Vec<Game> = fresh
+                .into_iter()
+                .filter(|g| self.settings.integration(g.source).enabled)
+                .collect();
             self.games = scan::merge(&self.games, fresh);
             config::save_library(&self.games);
             self.queue_auto_covers();
             self.refresh_tray();
+        }
+
+        if let Some(rx) = &self.launcher_icons_rx
+            && let Ok(icons) = rx.try_recv()
+        {
+            self.launcher_icons = icons;
+            self.launcher_icons_rx = None;
         }
 
         // Commandes de la zone de notification.
@@ -1073,18 +1141,7 @@ impl PlayNowApp {
             let (r, logo) = ui.allocate_exact_size(vec2(132.0, BAR_H), Sense::click());
             let icon_rect =
                 Rect::from_center_size(Pos2::new(r.left() + 14.0, r.center().y), vec2(28.0, 28.0));
-            let accent = icon_colors(&self.settings).0;
-            if self.logo.as_ref().is_none_or(|(c, _)| *c != accent) {
-                let size = 64;
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [size, size],
-                    &crate::icon::rgba(size as u32, accent, Color32::WHITE),
-                );
-                let tex =
-                    ui.ctx()
-                        .load_texture("logo-playnow", image, egui::TextureOptions::LINEAR);
-                self.logo = Some((accent, tex));
-            }
+            self.ensure_logo();
             if let Some((_, tex)) = &self.logo {
                 ui.painter().image(
                     tex.id(),
@@ -1285,19 +1342,15 @@ impl PlayNowApp {
                 }
                 ui.add_space(14.0);
                 side_title(ui, "LAUNCHERS");
+                let icons = self.source_textures();
                 for s in self
                     .settings
                     .sources()
                     .into_iter()
                     .filter(|s| s.available())
                 {
-                    let color = if self.settings.integration(s).enabled {
-                        s.color()
-                    } else {
-                        p().muted
-                    };
-                    if sidebar_item(ui, current == Some(s), None, s.label(), None, color).clicked()
-                    {
+                    let enabled = self.settings.integration(s).enabled;
+                    if sidebar_source(ui, current == Some(s), s, None, enabled, &icons).clicked() {
                         self.view = View::Integrations(Some(s));
                     }
                 }
@@ -1339,13 +1392,14 @@ impl PlayNowApp {
         }
         ui.add_space(14.0);
         side_title(ui, "SOURCES");
+        let icons = self.source_textures();
         for s in self.settings.sources() {
             let n = self.games.iter().filter(|g| g.source == s).count();
             if n == 0 || !self.settings.integration(s).enabled {
                 continue;
             }
             let f = Filter::Source(s);
-            if sidebar_item(ui, self.filter == f, None, s.label(), Some(n), s.color()).clicked() {
+            if sidebar_source(ui, self.filter == f, s, Some(n), true, &icons).clicked() {
                 self.filter = f;
             }
         }
@@ -2034,12 +2088,12 @@ impl PlayNowApp {
                                         StrokeKind::Inside,
                                     );
                                 }
-                                // Taille de l'image.
-                                let size = texture
+                                // Taille réelle du fichier (l'image affichée est réduite).
+                                let size = path
                                     .as_ref()
-                                    .map(|t| {
-                                        format!("{} × {} px", t.resolution()[0], t.resolution()[1])
-                                    })
+                                    .filter(|_| texture.is_some())
+                                    .and_then(|p| image::image_dimensions(p).ok())
+                                    .map(|(w, h)| format!("{w} × {h} px"))
                                     .unwrap_or_default();
                                 ui.add_space(4.0);
                                 ui.vertical_centered(|ui| {
@@ -2532,12 +2586,13 @@ impl PlayNowApp {
     }
 
     fn integrations_view(&mut self, ui: &mut egui::Ui, source: Source) {
+        let icons = self.source_textures();
         {
             {
                 let count = self.games.iter().filter(|g| g.source == source).count();
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    source_tile(ui.painter(), r, source);
+                    source_icon(ui, r, source, &icons);
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(source.label())
@@ -2821,6 +2876,7 @@ impl PlayNowApp {
         );
         ui.add_space(8.0);
         let mut open = None;
+        let icons = self.source_textures();
         // Ordre affiché = ordre de la bibliothèque ; on le change en glissant les cartes.
         let order = self.settings.sources();
         let mut moved: Option<(usize, usize)> = None;
@@ -2852,7 +2908,7 @@ impl PlayNowApp {
                                 paint_icon(ui.painter(), g.center(), icons::GRIP, 16.0, p().muted);
                                 let (r, _) =
                                     ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                                source_tile(ui.painter(), r, source);
+                                source_icon(ui, r, source, &icons);
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.label(fonts_label(source.label()));
@@ -2921,6 +2977,148 @@ impl PlayNowApp {
         if let Some(s) = open {
             self.view = View::Integrations(Some(s));
         }
+    }
+
+    // ------------------------------------------------------------ premier démarrage
+
+    /// Page d'accueil : choisir les intégrations à activer (les jeux trouvés sont comptés
+    /// pendant ce temps, avec toutes les intégrations actives).
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        self.ensure_logo();
+        let icons = self.source_textures();
+        let scanning = self.scan_rx.is_some();
+        let mut sources: Vec<Source> = self
+            .settings
+            .sources()
+            .into_iter()
+            .filter(|s| s.available())
+            .collect();
+        let count = |s: Source| self.games.iter().filter(|g| g.source == s).count();
+        // Les launchers où des jeux ont été trouvés d'abord.
+        sources.sort_by_key(|s| (count(*s) == 0, Source::ALL.iter().position(|x| x == s)));
+        let counts: Vec<usize> = sources.iter().map(|s| count(*s)).collect();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(760.0);
+                    ui.add_space(8.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                    if let Some((_, tex)) = &self.logo {
+                        ui.painter().image(
+                            tex.id(),
+                            r,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Bienvenue dans PlayNow")
+                            .size(26.0)
+                            .strong()
+                            .color(p().text),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Choisis les launchers dont PlayNow importe les jeux. Tu pourras changer \
+                             ça à tout moment dans Intégrations.",
+                        )
+                        .color(p().muted),
+                    );
+                    ui.add_space(4.0);
+                    let status = if scanning {
+                        "Recherche des jeux installés…".to_string()
+                    } else {
+                        format!("{} jeu(x) trouvé(s) sur cet ordinateur.", self.games.len())
+                    };
+                    ui.label(RichText::new(status).size(12.5).color(p().muted));
+                    ui.add_space(16.0);
+                });
+                // Deux colonnes de cartes.
+                let total = ui.available_width().min(760.0);
+                let pad = ((ui.available_width() - total) / 2.0).max(0.0);
+                let gap = 10.0;
+                let col = (total - gap) / 2.0;
+                for (row, chunk) in sources.chunks(2).enumerate() {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(pad);
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (i, source) in chunk.iter().enumerate() {
+                            let n = counts[row * 2 + i];
+                            let integ = self.settings.integration_mut(*source);
+                            egui::Frame::new()
+                                .fill(p().section)
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(col - 28.0);
+                                    ui.horizontal(|ui| {
+                                        let (r, _) =
+                                            ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                                        source_icon(ui, r, *source, &icons);
+                                        ui.add_space(4.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(fonts_label(source.label()));
+                                            let found = if *source == Source::Manual {
+                                                "Tes propres jeux et programmes".to_string()
+                                            } else if scanning && n == 0 {
+                                                "Recherche…".to_string()
+                                            } else if n == 0 {
+                                                "Aucun jeu trouvé".to_string()
+                                            } else {
+                                                format!("{n} jeu(x) trouvé(s)")
+                                            };
+                                            ui.label(
+                                                RichText::new(found).size(12.0).color(
+                                                    if n > 0 { p().green } else { p().muted },
+                                                ),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                toggle(ui, &mut integ.enabled);
+                                            },
+                                        );
+                                    });
+                                });
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    let label = if cfg!(windows) {
+                        "Démarrer PlayNow avec Windows"
+                    } else {
+                        "Démarrer PlayNow à l'ouverture de la session"
+                    };
+                    ui.checkbox(&mut self.settings.autostart, label);
+                });
+                ui.add_space(14.0);
+                ui.vertical_centered(|ui| {
+                    if ui
+                        .add_sized(
+                            [200.0, 38.0],
+                            egui::Button::new(
+                                RichText::new("Commencer")
+                                    .size(15.0)
+                                    .color(p().on_accent),
+                            )
+                            .fill(p().accent),
+                        )
+                        .clicked()
+                    {
+                        self.settings.setup_done = true;
+                        // Les jeux des intégrations désactivées disparaissent.
+                        self.start_scan();
+                    }
+                });
+                ui.add_space(20.0);
+            });
     }
 
     // ------------------------------------------------------------ jeux ajoutés à la main
@@ -3304,7 +3502,12 @@ impl eframe::App for PlayNowApp {
     /// Appelé aussi quand la fenêtre est cachée : les événements des parties
     /// et de la zone de notification sont traités même sans affichage.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.window_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if minimized && !self.window_minimized {
+            // Fenêtre réduite : les images quittent la mémoire jusqu'à son retour.
+            self.textures.borrow_mut().clear();
+        }
+        self.window_minimized = minimized;
         if self.hide_on_start > 0 {
             if self.window_hidden {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -3360,16 +3563,31 @@ impl eframe::App for PlayNowApp {
             self.hide_window();
         }
 
-        // Rafraîchit les chronomètres sans dépendre de la souris.
-        if !self.sessions.is_empty() {
+        // Rafraîchit les chronomètres sans dépendre de la souris (inutile si rien n'est
+        // affiché : les parties sont suivies par leurs propres threads).
+        let shown = !self.window_hidden && !self.window_minimized;
+        if shown && !self.sessions.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
-        } else if self.scan_rx.is_some() || !self.auto_pending.is_empty() {
+        } else if shown && (self.scan_rx.is_some() || !self.auto_pending.is_empty()) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // Premier démarrage : page d'accueil pour choisir les intégrations.
+        if !self.settings.setup_done {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(p().bg)
+                        .inner_margin(egui::Margin::symmetric(32, 24)),
+                )
+                .show(ui, |ui| self.welcome(ui));
+            self.on_settings_changed();
+            return;
+        }
 
         egui::Panel::top("top")
             .exact_size(56.0)
@@ -3890,6 +4108,39 @@ fn sidebar_item(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Ligne de la barre latérale pour une intégration, avec son icône.
+fn sidebar_source(
+    ui: &mut egui::Ui,
+    selected: bool,
+    source: Source,
+    count: Option<usize>,
+    enabled: bool,
+    icons: &HashMap<Source, TextureHandle>,
+) -> egui::Response {
+    let resp = sidebar_item(
+        ui,
+        selected,
+        None,
+        source.label(),
+        count,
+        Color32::TRANSPARENT,
+    );
+    let r = Rect::from_center_size(
+        Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y),
+        vec2(18.0, 18.0),
+    );
+    source_icon(ui, r, source, icons);
+    if !enabled {
+        // Intégration désactivée : icône estompée.
+        ui.painter().rect_filled(
+            r.expand(1.0),
+            CornerRadius::same(4),
+            p().panel.gamma_multiply(0.6),
+        );
+    }
+    resp
 }
 
 /// Bouton de navigation (Bibliothèque, Paramètres, Intégrations) : pilule colorée si actif.

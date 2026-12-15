@@ -35,6 +35,8 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 | Bottles | — | ✅ (natif + Flatpak) | `bottles-cli run -b <bouteille> -p <programme>` | — |
 | Ajoutés à la main | ✅ | ✅ | le programme choisi, avec ses arguments | — |
 
+Au **premier démarrage**, une page d'accueil montre les jeux trouvés launcher par launcher et permet de choisir les intégrations à activer. Les icônes des launchers sont celles des programmes installés sur l'ordinateur (PlayNow n'embarque aucun logo) ; à défaut, une vignette de couleur.
+
 Toutes les intégrations sont **incluses et activées par défaut**. On désactive celles qu'on n'utilise pas dans *Intégrations → Vue d'ensemble*, avec un interrupteur par launcher, et on change leur ordre (celui de la bibliothèque) en glissant les cartes.
 
 **Ajouter un jeu à la main** : *Ajouter un jeu* dans la barre latérale de la bibliothèque, ou glisser un programme sur la bibliothèque. Nom, programme, arguments (ex. la ROM d'un émulateur) et dossier de travail ; clic droit sur le jeu pour le modifier ou le retirer.
@@ -141,8 +143,7 @@ Les versions officielles sont sur la page [Releases](https://github.com/NayxYann
 
 | Fichier | Système | Utilisation |
 |---|---|---|
-| `PlayNow-Setup-<version>.exe` | Windows 10 / 11 | installeur : double-clic, sans droits administrateur, désinstallable depuis Paramètres → Applications |
-| `PlayNow-windows-x64.zip` | Windows 10 / 11 | version portable : décompresser, lancer `playnow.exe` |
+| `PlayNow-Setup-<version>.exe` | Windows 10 / 11 | installeur : double-clic, sans droits administrateur ; ferme PlayNow s'il est ouvert. Désinstallation depuis Paramètres → Applications, qui propose aussi d'effacer la bibliothèque, les jaquettes et les réglages |
 | `PlayNow-x86_64.AppImage` | Linux | `chmod +x PlayNow-x86_64.AppImage` puis double-clic (ou `./PlayNow-x86_64.AppImage`) |
 | `PlayNow-linux-x64.tar.gz` | Linux | décompresser, lancer `./playnow` |
 
