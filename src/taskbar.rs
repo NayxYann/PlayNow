@@ -29,8 +29,8 @@ mod imp {
         let n = size as usize;
         // Pixels BGRA, lignes de haut en bas ; masque ET vide (la transparence vient de l'alpha).
         let mut bgra = Vec::with_capacity(n * n * 4);
-        for px in rgba.chunks_exact(4) {
-            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
+            bgra.extend_from_slice(&[b, g, r, a]);
         }
         let row = n.div_ceil(16) * 2;
         let mask = vec![0u8; row * n];
