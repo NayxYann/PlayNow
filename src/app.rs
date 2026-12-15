@@ -1466,11 +1466,9 @@ impl PlayNowApp {
                 } else {
                     0.0
                 };
-                paint_icon_rotated(
+                paint_refresh(
                     ui.painter(),
                     rect.center(),
-                    icons::REFRESH,
-                    16.0,
                     if spinning { p().accent } else { p().text },
                     angle,
                 );
@@ -4860,30 +4858,33 @@ fn drag_source<Payload: std::any::Any + Send + Sync, R>(
     }
 }
 
-/// Comme `paint_icon`, tournée de `angle` radians autour de son centre.
-fn paint_icon_rotated(
-    painter: &egui::Painter,
-    center: Pos2,
-    icon: &str,
-    size: f32,
-    color: Color32,
-    angle: f32,
-) {
-    if angle == 0.0 {
-        return paint_icon(painter, center, icon, size, color);
+/// Icône « actualiser » dessinée en vectoriel (deux flèches en arc de cercle) : elle tourne
+/// exactement autour du centre du bouton, sans décalage d'un pixel à l'autre.
+fn paint_refresh(painter: &egui::Painter, center: Pos2, color: Color32, angle: f32) {
+    use std::f32::consts::PI;
+    let r = 6.5;
+    let stroke = Stroke::new(1.9, color);
+    for k in 0..2 {
+        let start = angle + k as f32 * PI - PI / 2.0 + 0.45;
+        let sweep = PI - 0.95;
+        let steps = 16;
+        let point = |t: f32| center + vec2(t.cos(), t.sin()) * r;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|i| point(start + sweep * i as f32 / steps as f32))
+            .collect();
+        painter.add(egui::Shape::line(pts, stroke));
+        // Pointe de flèche au bout de l'arc, dans le sens de rotation.
+        let end = start + sweep;
+        let tip_dir = vec2(-end.sin(), end.cos());
+        let out = vec2(end.cos(), end.sin());
+        let base = point(end);
+        let tip = base + tip_dir * 3.2;
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, base + out * 3.0, base - out * 3.0],
+            color,
+            Stroke::NONE,
+        ));
     }
-    let galley = painter.layout_no_wrap(icon.to_string(), FontId::proportional(size), color);
-    let bounds = galley.mesh_bounds;
-    let offset = if bounds.is_finite() && bounds.is_positive() {
-        bounds.center().to_vec2()
-    } else {
-        galley.size() / 2.0
-    };
-    // Le texte tourne autour de son coin haut gauche : on place ce coin pour que le centre
-    // du dessin reste en place.
-    let rot = egui::emath::Rot2::from_angle(angle);
-    let pos = center - rot * offset;
-    painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
 /// Bouton plein (fond de bouton) avec une seule icône, centrée sur son dessin.
