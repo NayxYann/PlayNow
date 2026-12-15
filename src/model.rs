@@ -295,6 +295,14 @@ impl Game {
     }
 }
 
+/// Millisecondes depuis 1970 (identifiants uniques des jeux ajoutés à la main).
+pub fn now_unix_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

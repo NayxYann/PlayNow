@@ -110,9 +110,11 @@ pub fn scan_all(enabled: impl Fn(Source) -> bool, minecraft_dir: Option<PathBuf>
 }
 
 /// Fusionne un nouveau scan avec la bibliothèque existante :
-/// garde les jaquettes et l'historique, retire les jeux désinstallés.
+/// garde les jaquettes et l'historique, retire les jeux désinstallés. Les jeux ajoutés à la
+/// main ne viennent d'aucun scan : ils sont toujours gardés.
 pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
-    fresh
+    let manual = old.iter().filter(|g| g.source == Source::Manual).cloned();
+    let mut games: Vec<Game> = fresh
         .into_iter()
         .map(|mut g| {
             if let Some(prev) = old.iter().find(|o| o.id == g.id) {
@@ -126,5 +128,89 @@ pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
             }
             g
         })
-        .collect()
+        .collect();
+    games.extend(manual);
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games
+}
+
+/// Découpe des arguments comme une ligne de commande (`-a "deux mots"` → `-a`, `deux mots`).
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut has = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                has = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has = true;
+            }
+        }
+    }
+    if has {
+        out.push(cur);
+    }
+    out
+}
+
+/// Inverse de `split_args` (pour afficher les arguments d'un jeu).
+pub fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.is_empty() || a.contains(char::is_whitespace) {
+                format!("\"{a}\"")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::LaunchMethod;
+
+    #[test]
+    fn arguments() {
+        assert_eq!(
+            split_args(r#"-a "deux mots" -b"#),
+            ["-a", "deux mots", "-b"]
+        );
+        assert_eq!(split_args(r#"--x="" y"#), ["--x=", "y"]);
+        assert!(split_args("   ").is_empty());
+        let args = split_args(r#"-rom "C:\Jeux\Mon jeu.iso""#);
+        assert_eq!(split_args(&join_args(&args)), args);
+    }
+
+    #[test]
+    fn jeux_ajoutes_a_la_main_gardes() {
+        let manuel = Game::new(
+            "manual:1".into(),
+            "Mon jeu".into(),
+            Source::Manual,
+            LaunchMethod::Uri("x".into()),
+        );
+        let steam = Game::new(
+            "steam:1".into(),
+            "Zeta".into(),
+            Source::Steam,
+            LaunchMethod::Uri("y".into()),
+        );
+        let merged = merge(&[manuel, steam.clone()], vec![steam]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "manual:1");
+    }
 }

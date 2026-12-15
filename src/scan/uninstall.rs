@@ -12,7 +12,6 @@ pub struct Entry {
     pub install_dir: Option<PathBuf>,
     pub icon: Option<PathBuf>,
     pub uninstall: String,
-    pub publisher: String,
 }
 
 /// Toutes les entrées (machine 64 et 32 bits, utilisateur).
@@ -55,7 +54,6 @@ pub fn entries() -> Vec<Entry> {
                         .filter(|p| p.is_dir()),
                     icon: get("DisplayIcon").and_then(|i| icon_path(&i)),
                     uninstall: get("UninstallString").unwrap_or_default(),
-                    publisher: get("Publisher").unwrap_or_default(),
                 });
             }
         }

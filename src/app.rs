@@ -10,7 +10,7 @@ use crate::config::{self, CoverFormat, GameStartAction, Settings, ViewMode};
 use crate::covers::{self, CoverJob, CoverResult, GameInfo, MediaKind};
 use crate::fonts;
 use crate::icons;
-use crate::model::{Game, Source, now_unix};
+use crate::model::{self, Game, LaunchMethod, Source, now_unix};
 use crate::runner::{self, Control, KeepReason, Outcome, RunEvent, RunOptions};
 use crate::scan;
 use crate::textures::CoverTextures;
@@ -136,6 +136,61 @@ enum Action {
     OpenMedia(String),
     OpenCompanions(String),
     OpenFolder(String),
+    /// Jeu ajouté à la main : modifier / retirer.
+    EditManual(String),
+    RemoveManual(String),
+}
+
+/// Fenêtre « Ajouter un jeu » / « Modifier le jeu » (jeux ajoutés à la main).
+struct ManualEditor {
+    /// Jeu modifié ; `None` pour un nouveau jeu.
+    id: Option<String>,
+    name: String,
+    path: String,
+    args: String,
+    cwd: String,
+    error: Option<String>,
+}
+
+impl ManualEditor {
+    fn new_game(path: Option<std::path::PathBuf>) -> Self {
+        let name = path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Self {
+            id: None,
+            name,
+            path: path
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            args: String::new(),
+            cwd: String::new(),
+            error: None,
+        }
+    }
+
+    fn edit(game: &Game) -> Self {
+        let (path, args, cwd) = match &game.launch {
+            LaunchMethod::Exe { path, args, cwd } => (
+                path.to_string_lossy().to_string(),
+                scan::join_args(args),
+                cwd.as_ref()
+                    .map(|c| c.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            LaunchMethod::Uri(u) => (u.clone(), String::new(), String::new()),
+        };
+        Self {
+            id: Some(game.id.clone()),
+            name: game.name.clone(),
+            path,
+            args,
+            cwd,
+            error: None,
+        }
+    }
 }
 
 /// Fenêtre « Jaquette et icône » d'un jeu (comme l'onglet Média de Playnite).
@@ -168,6 +223,45 @@ impl MediaEditor {
             error: [None, None],
         }
     }
+}
+
+/// Vignette d'une intégration : carré arrondi teinté avec ses lettres (pas de logo de marque).
+fn source_tile(painter: &egui::Painter, rect: Rect, source: Source) {
+    let color = source.color();
+    let radius = CornerRadius::same((rect.height() * 0.28) as u8);
+    painter.rect_filled(rect, radius, color.gamma_multiply(0.2));
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, color.gamma_multiply(0.45)),
+        StrokeKind::Inside,
+    );
+    let text = source.monogram();
+    let size = rect.height() * if text.chars().count() > 1 { 0.38 } else { 0.48 };
+    if text == "+" {
+        paint_icon(painter, rect.center(), icons::PLUS, size, color);
+        return;
+    }
+    let galley = painter.layout_no_wrap(text.to_string(), fonts::semibold(size), color);
+    let pos = rect.center() - galley.size() / 2.0;
+    painter.galley(pos.round(), galley, color);
+}
+
+/// Sélecteur de fichier (champ 0) ou de dossier (champ 1) du système, dans un thread (il est
+/// bloquant) ; le résultat arrive par `tx`.
+fn pick_file(tx: Sender<(u8, std::path::PathBuf)>, ctx: egui::Context, field: u8) {
+    std::thread::spawn(move || {
+        let dialog = rfd::FileDialog::new();
+        let picked = if field == 0 {
+            dialog.set_title("Programme du jeu").pick_file()
+        } else {
+            dialog.set_title("Dossier de travail").pick_folder()
+        };
+        if let Some(path) = picked {
+            let _ = tx.send((field, path));
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Première lettre en majuscule (messages d'erreur).
@@ -237,6 +331,11 @@ pub struct PlayNowApp {
     pending_relaunch: HashSet<String>,
     /// Jeu dont on modifie les programmes associés.
     companions_for: Option<String>,
+    /// Ajout / modification d'un jeu à la main.
+    manual: Option<ManualEditor>,
+    /// Fichiers choisis dans le sélecteur pour cette fenêtre : (champ, chemin).
+    manual_tx: Sender<(u8, std::path::PathBuf)>,
+    manual_rx: Receiver<(u8, std::path::PathBuf)>,
     companion_input: String,
     notice: Option<Notice>,
     ctx: egui::Context,
@@ -264,6 +363,7 @@ impl PlayNowApp {
         let cover_tx = covers::start_worker(cover_res_tx, cc.egui_ctx.clone());
         let (tray_tx, tray_rx) = channel();
         let (file_tx, file_rx) = channel();
+        let (manual_tx, manual_rx) = channel();
 
         let mut app = Self {
             games: config::load_library(),
@@ -297,6 +397,9 @@ impl PlayNowApp {
             logo: None,
             file_tx,
             file_rx,
+            manual: None,
+            manual_tx,
+            manual_rx,
             pending_relaunch: HashSet::new(),
             companions_for: None,
             companion_input: String::new(),
@@ -865,6 +968,17 @@ impl PlayNowApp {
                     let _ = open::that_detached(dir);
                 }
             }
+            Action::EditManual(id) => {
+                if let Some(g) = self.game(&id) {
+                    self.manual = Some(ManualEditor::edit(g));
+                }
+            }
+            Action::RemoveManual(id) => {
+                self.games
+                    .retain(|g| !(g.id == id && g.source == Source::Manual));
+                config::save_library(&self.games);
+                self.refresh_tray();
+            }
         }
     }
 
@@ -922,6 +1036,9 @@ impl PlayNowApp {
             .games
             .iter()
             .enumerate()
+            .filter(|(_, g)| {
+                g.source != Source::Manual || self.settings.integration(Source::Manual).enabled
+            })
             .filter(|(_, g)| match filter {
                 Filter::All => true,
                 Filter::Recent => g.last_played.is_some(),
@@ -1224,7 +1341,7 @@ impl PlayNowApp {
         side_title(ui, "SOURCES");
         for s in self.settings.sources() {
             let n = self.games.iter().filter(|g| g.source == s).count();
-            if n == 0 {
+            if n == 0 || !self.settings.integration(s).enabled {
                 continue;
             }
             let f = Filter::Source(s);
@@ -1234,6 +1351,21 @@ impl PlayNowApp {
         }
         if self.games.is_empty() && self.scan_rx.is_none() {
             ui.label(RichText::new("Aucune source active.").color(p().muted));
+        }
+        ui.add_space(10.0);
+        if self.settings.integration(Source::Manual).enabled
+            && sidebar_item(
+                ui,
+                false,
+                Some(icons::PLUS),
+                "Ajouter un jeu",
+                None,
+                p().accent,
+            )
+            .on_hover_text("Ajouter n'importe quel programme, script ou émulateur")
+            .clicked()
+        {
+            self.manual = Some(ManualEditor::new_game(None));
         }
     }
 
@@ -2404,9 +2536,9 @@ impl PlayNowApp {
             {
                 let count = self.games.iter().filter(|g| g.source == source).count();
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(6.0, 26.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, CornerRadius::same(3), source.color());
+                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    source_tile(ui.painter(), r, source);
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new(source.label())
                             .size(24.0)
@@ -2434,6 +2566,25 @@ impl PlayNowApp {
                 });
                 if source == Source::Riot {
                     self.porofessor_group(ui);
+                }
+                if source == Source::Manual {
+                    let mut add = false;
+                    group(ui, "Jeux ajoutés à la main", |ui| {
+                        if ui
+                            .button(format!("{}  Ajouter un jeu…", icons::PLUS))
+                            .clicked()
+                        {
+                            add = true;
+                        }
+                        hint(
+                            ui,
+                            "On peut aussi glisser un programme sur la bibliothèque. Pour \
+                             modifier ou retirer un jeu : clic droit dessus.",
+                        );
+                    });
+                    if add {
+                        self.manual = Some(ManualEditor::new_game(None));
+                    }
                 }
                 let integ = self.settings.integration_mut(source);
                 if source == Source::MultiMc {
@@ -2671,7 +2822,7 @@ impl PlayNowApp {
                     egui::Frame::new()
                         .fill(p().section)
                         .corner_radius(CornerRadius::same(p().radius.saturating_add(2)))
-                        .inner_margin(egui::Margin::symmetric(16, 12))
+                        .inner_margin(egui::Margin::symmetric(14, 8))
                         .show(ui, |ui| {
                             ui.set_width(card_w);
                             ui.horizontal(|ui| {
@@ -2680,8 +2831,9 @@ impl PlayNowApp {
                                     ui.allocate_exact_size(vec2(14.0, 36.0), Sense::hover());
                                 paint_icon(ui.painter(), g.center(), icons::GRIP, 16.0, p().muted);
                                 let (r, _) =
-                                    ui.allocate_exact_size(vec2(10.0, 36.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 5.0, source.color());
+                                    ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                                source_tile(ui.painter(), r, source);
+                                ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.label(fonts_label(source.label()));
                                     let status = if !integ.enabled {
@@ -2736,7 +2888,7 @@ impl PlayNowApp {
                     moved = Some((*dragged, if above { index } else { index + 1 }));
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(6.0);
         }
         if let Some((from, to)) = moved {
             self.settings.move_source(from, to);
@@ -2747,6 +2899,201 @@ impl PlayNowApp {
         if let Some(s) = open {
             self.view = View::Integrations(Some(s));
         }
+    }
+
+    // ------------------------------------------------------------ jeux ajoutés à la main
+
+    fn manual_window(&mut self, ctx: &egui::Context) {
+        while let Ok((field, path)) = self.manual_rx.try_recv() {
+            if let Some(ed) = self.manual.as_mut() {
+                let text = path.to_string_lossy().to_string();
+                if field == 0 {
+                    if ed.name.trim().is_empty()
+                        && let Some(stem) = path.file_stem()
+                    {
+                        ed.name = stem.to_string_lossy().to_string();
+                    }
+                    ed.path = text;
+                } else {
+                    ed.cwd = text;
+                }
+            }
+        }
+        let Some(mut ed) = self.manual.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let title = if ed.id.is_some() {
+            "Modifier le jeu"
+        } else {
+            "Ajouter un jeu"
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                hint(
+                    ui,
+                    "N'importe quel programme : un jeu, un script, un émulateur avec sa ROM en \
+                     argument… PlayNow le lance et suit la partie.",
+                );
+                ui.add_space(8.0);
+                const LABEL_W: f32 = 140.0;
+                const FIELD_W: f32 = 400.0;
+                let browse_w = 110.0;
+                let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([LABEL_W, 28.0], egui::Label::new(label));
+                        add(ui);
+                    });
+                };
+                row(ui, "Nom", &mut |ui| {
+                    ui.add_sized(
+                        [FIELD_W, 28.0],
+                        egui::TextEdit::singleline(&mut ed.name).hint_text("Nom du jeu"),
+                    );
+                });
+                let tx = self.manual_tx.clone();
+                let ctx2 = ctx.clone();
+                row(ui, "Programme", &mut |ui| {
+                    ui.add_sized(
+                        [FIELD_W - browse_w - ui.spacing().item_spacing.x, 28.0],
+                        egui::TextEdit::singleline(&mut ed.path)
+                            .hint_text("Chemin du programme (.exe, script, AppImage…)"),
+                    );
+                    if ui
+                        .add_sized(
+                            [browse_w, 28.0],
+                            egui::Button::new(format!("{}  Parcourir…", icons::FOLDER)),
+                        )
+                        .clicked()
+                    {
+                        pick_file(tx.clone(), ctx2.clone(), 0);
+                    }
+                });
+                row(ui, "Arguments", &mut |ui| {
+                    ui.add_sized(
+                        [FIELD_W, 28.0],
+                        egui::TextEdit::singleline(&mut ed.args)
+                            .hint_text("Facultatif, ex. -fullscreen \"C:\\Jeux\\rom.iso\""),
+                    );
+                });
+                row(ui, "Dossier de travail", &mut |ui| {
+                    ui.add_sized(
+                        [FIELD_W - browse_w - ui.spacing().item_spacing.x, 28.0],
+                        egui::TextEdit::singleline(&mut ed.cwd)
+                            .hint_text("Facultatif : dossier du programme"),
+                    );
+                    if ui
+                        .add_sized(
+                            [browse_w, 28.0],
+                            egui::Button::new(format!("{}  Parcourir…", icons::FOLDER)),
+                        )
+                        .clicked()
+                    {
+                        pick_file(tx.clone(), ctx2.clone(), 1);
+                    }
+                });
+                if let Some(err) = &ed.error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).color(p().orange));
+                }
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if ed.id.is_some() {
+                        "Enregistrer"
+                    } else {
+                        "Ajouter"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).color(p().on_accent))
+                                .fill(p().accent)
+                                .min_size(vec2(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Annuler").min_size(vec2(90.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        if save {
+            match self.save_manual(&ed) {
+                Ok(()) => return,
+                Err(e) => ed.error = Some(e),
+            }
+        }
+        if open && !cancel {
+            self.manual = Some(ed);
+        }
+    }
+
+    /// Enregistre le jeu de la fenêtre « Ajouter un jeu ».
+    fn save_manual(&mut self, ed: &ManualEditor) -> Result<(), String> {
+        let name = ed.name.trim();
+        if name.is_empty() {
+            return Err("Donne un nom au jeu.".into());
+        }
+        let path = std::path::PathBuf::from(ed.path.trim().trim_matches('"'));
+        if !path.is_file() {
+            return Err("Programme introuvable : vérifie le chemin.".into());
+        }
+        let cwd = Some(ed.cwd.trim().trim_matches('"'))
+            .filter(|c| !c.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| path.parent().map(std::path::Path::to_path_buf));
+        if cwd.as_ref().is_some_and(|c| !c.is_dir()) {
+            return Err("Dossier de travail introuvable.".into());
+        }
+        let launch = LaunchMethod::Exe {
+            path: path.clone(),
+            args: scan::split_args(&ed.args),
+            cwd: cwd.clone(),
+        };
+        let id = match &ed.id {
+            Some(id) => {
+                let g = self.game_mut(id).ok_or("Jeu introuvable.")?;
+                g.name = name.to_string();
+                g.launch = launch;
+                g.install_dir = cwd;
+                g.icon_source = Some(path);
+                id.clone()
+            }
+            None => {
+                let id = format!("manual:{}", model::now_unix_millis());
+                let mut g = Game::new(id.clone(), name.to_string(), Source::Manual, launch);
+                g.install_dir = cwd;
+                g.icon_source = Some(path);
+                self.games.push(g);
+                self.games.sort_by_key(|g| g.name.to_lowercase());
+                id
+            }
+        };
+        config::save_library(&self.games);
+        self.refresh_tray();
+        if self.settings.auto_covers {
+            for kind in [MediaKind::Icon, MediaKind::Cover] {
+                let custom = self.game(&id).is_some_and(|g| match kind {
+                    MediaKind::Icon => g.icon_custom,
+                    MediaKind::Cover => g.cover_custom,
+                });
+                if !custom {
+                    self.auto_media(&id, kind);
+                }
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ programmes associés
@@ -3049,8 +3396,20 @@ impl eframe::App for PlayNowApp {
         for a in actions {
             self.apply(a);
         }
+        // Un programme glissé sur la bibliothèque : on propose de l'ajouter.
+        if self.view == View::Library
+            && self.media.is_none()
+            && self.manual.is_none()
+            && self.settings.integration(Source::Manual).enabled
+            && let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
+            && path.is_file()
+        {
+            self.manual = Some(ManualEditor::new_game(Some(path)));
+        }
         self.media_window(&ctx);
         self.companions_window(&ctx);
+        self.manual_window(&ctx);
         self.on_settings_changed();
     }
 }
@@ -3108,7 +3467,22 @@ fn game_menu(ui: &mut egui::Ui, game: &Game, running: bool, actions: &mut Vec<Ac
             ui,
             icons::FOLDER,
             "Ouvrir le dossier du jeu",
-            Action::OpenFolder(id),
+            Action::OpenFolder(id.clone()),
+        );
+    }
+    if game.source == Source::Manual {
+        ui.separator();
+        item(
+            ui,
+            icons::SLIDERS,
+            "Modifier…",
+            Action::EditManual(id.clone()),
+        );
+        item(
+            ui,
+            icons::TRASH,
+            "Retirer de la bibliothèque",
+            Action::RemoveManual(id),
         );
     }
 }
