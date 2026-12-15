@@ -28,8 +28,9 @@ impl CoverTextures {
         let (done_tx, done) = channel();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
+            let agent = crate::covers::make_agent();
             for path in job_rx {
-                let img = decode(&path);
+                let img = decode(&agent, &path);
                 if done_tx.send((path, img)).is_err() {
                     break;
                 }
@@ -91,8 +92,22 @@ impl CoverTextures {
 const MAX_COVER: (u32, u32) = (420, 630);
 const MAX_ICON: u32 = 160;
 
-fn decode(path: &Path) -> Option<ColorImage> {
-    let bytes = std::fs::read(path).ok()?;
+/// Image locale, ou miniature web (`https://…`, galerie SteamGridDB).
+fn decode(agent: &ureq::Agent, path: &Path) -> Option<ColorImage> {
+    let text = path.to_string_lossy();
+    let bytes = if text.starts_with("https://") || text.starts_with("http://") {
+        agent
+            .get(text.as_ref())
+            .call()
+            .ok()?
+            .body_mut()
+            .with_config()
+            .limit(8_000_000)
+            .read_to_vec()
+            .ok()?
+    } else {
+        std::fs::read(path).ok()?
+    };
     let mut img = image::load_from_memory(&bytes).ok()?;
     let icon = path
         .file_name()

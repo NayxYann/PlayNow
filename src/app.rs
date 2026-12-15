@@ -196,6 +196,7 @@ impl ManualEditor {
 /// Fenêtre « Jaquette et icône » d'un jeu (comme l'onglet Média de Playnite).
 #[derive(Clone, Copy)]
 enum MediaAction {
+    Gallery,
     File,
     Paste,
     Link,
@@ -212,6 +213,19 @@ struct MediaEditor {
     busy: [bool; 2],
     /// Dernière erreur de chaque case.
     error: [Option<String>; 2],
+    /// Galerie SteamGridDB ouverte.
+    gallery: Option<Gallery>,
+    /// Image où la fenêtre s'est ouverte (le clic qui l'ouvre ne doit pas la refermer).
+    opened_frame: u64,
+}
+
+/// Images SteamGridDB proposées pour une case.
+struct Gallery {
+    kind: MediaKind,
+    loading: bool,
+    images: Vec<crate::sgdb::Image>,
+    error: Option<String>,
+    opened_frame: u64,
 }
 
 impl MediaEditor {
@@ -221,6 +235,8 @@ impl MediaEditor {
             link: Default::default(),
             busy: [false; 2],
             error: [None, None],
+            gallery: None,
+            opened_frame: 0,
         }
     }
 }
@@ -272,6 +288,21 @@ fn pick_file(tx: Sender<(u8, std::path::PathBuf)>, ctx: egui::Context, field: u8
     });
 }
 
+/// Fenêtre à fermer : clic en dehors (pas celui qui l'a ouverte) ou touche Échap.
+fn popup_dismissed(ctx: &egui::Context, rect: Rect, opened_frame: u64) -> bool {
+    if ctx.cumulative_frame_nr() <= opened_frame + 1 {
+        return false;
+    }
+    ctx.input(|i| {
+        let escape = i.key_pressed(egui::Key::Escape);
+        let outside = i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !rect.expand(4.0).contains(p));
+        escape || outside
+    })
+}
+
 /// Première lettre en majuscule (messages d'erreur).
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
@@ -313,6 +344,11 @@ pub struct PlayNowApp {
     /// Icônes des launchers installés (page Intégrations), cherchées en arrière-plan.
     launcher_icons: HashMap<Source, std::path::PathBuf>,
     launcher_icons_rx: Option<Receiver<HashMap<Source, std::path::PathBuf>>>,
+    /// Vérification de la clé SteamGridDB : (clé vérifiée, résultat).
+    sgdb_status: Option<Result<(), String>>,
+    sgdb_rx: Option<Receiver<(String, Result<(), String>)>>,
+    /// Une clé validée par l'utilisateur : rechercher à nouveau les images.
+    sgdb_refresh: bool,
 
     tray: Option<Tray>,
     tray_tx: Sender<TrayCommand>,
@@ -342,6 +378,8 @@ pub struct PlayNowApp {
     pending_relaunch: HashSet<String>,
     /// Jeu dont on modifie les programmes associés.
     companions_for: Option<String>,
+    /// Image où la fenêtre des programmes associés s'est ouverte.
+    companions_opened: u64,
     /// Ajout / modification d'un jeu à la main.
     manual: Option<ManualEditor>,
     /// Fichiers choisis dans le sélecteur pour cette fenêtre : (champ, chemin).
@@ -394,6 +432,9 @@ impl PlayNowApp {
             textures: RefCell::new(CoverTextures::new(cc.egui_ctx.clone())),
             launcher_icons: HashMap::new(),
             launcher_icons_rx: None,
+            sgdb_status: None,
+            sgdb_rx: None,
+            sgdb_refresh: false,
             tray: None,
             tray_tx,
             tray_rx,
@@ -410,6 +451,7 @@ impl PlayNowApp {
             file_tx,
             file_rx,
             manual: None,
+            companions_opened: 0,
             manual_tx,
             manual_rx,
             pending_relaunch: HashSet::new(),
@@ -457,6 +499,9 @@ impl PlayNowApp {
         }
         app.start_scan();
         app.find_launcher_icons();
+        if !app.settings.sgdb_key.trim().is_empty() {
+            app.check_sgdb_key();
+        }
         app
     }
 
@@ -616,6 +661,7 @@ impl PlayNowApp {
                 let c = game.source.color();
                 [c.r(), c.g(), c.b()]
             },
+            sgdb_key: Some(self.settings.sgdb_key.trim().to_string()).filter(|k| !k.is_empty()),
         }
     }
 
@@ -719,6 +765,19 @@ impl PlayNowApp {
                         self.launcher_icons_rx = None;
                         break;
                     }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.sgdb_rx
+            && let Ok((key, result)) = rx.try_recv()
+        {
+            self.sgdb_rx = None;
+            if key == self.settings.sgdb_key.trim() {
+                let ok = result.is_ok();
+                self.sgdb_status = Some(result);
+                if ok && std::mem::take(&mut self.sgdb_refresh) {
+                    self.refresh_with_sgdb();
                 }
             }
         }
@@ -918,6 +977,28 @@ impl PlayNowApp {
                         NoticeKind::Success,
                         format!("{} de {name} mise à jour.", kind.label()),
                     );
+                }
+            }
+            CoverResult::Gallery {
+                game_id,
+                kind,
+                images,
+            } => {
+                if let Some(g) = self
+                    .media
+                    .as_mut()
+                    .filter(|e| e.game_id == game_id)
+                    .and_then(|e| e.gallery.as_mut())
+                    .filter(|g| g.kind == kind)
+                {
+                    g.loading = false;
+                    match images {
+                        Ok(list) if list.is_empty() => {
+                            g.error = Some("Aucune image sur SteamGridDB pour ce jeu.".into())
+                        }
+                        Ok(list) => g.images = list,
+                        Err(e) => g.error = Some(capitalize(&e)),
+                    }
                 }
             }
             CoverResult::NotFound { game_id, kind } => {
@@ -1179,8 +1260,10 @@ impl PlayNowApp {
                 self.view = View::Library;
             }
             ui.add_space(18.0);
+            let search_id = ui.scope_id().with("recherche-jeux");
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
+                    .id(search_id)
                     .hint_text(format!("{}   Rechercher un jeu…", icons::SEARCH))
                     .desired_width(280.0)
                     .min_size(vec2(280.0, BAR_H))
@@ -1189,6 +1272,31 @@ impl PlayNowApp {
             );
             if search.changed() {
                 self.view = View::Library;
+            }
+            // Raccourcis : Ctrl+F pour chercher, Échap pour effacer, Entrée pour lancer le
+            // seul jeu trouvé.
+            let no_popup =
+                self.media.is_none() && self.manual.is_none() && self.companions_for.is_none();
+            if no_popup && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+                ui.memory_mut(|m| m.request_focus(search_id));
+                self.view = View::Library;
+            }
+            if no_popup && ui.input(|i| i.key_pressed(egui::Key::F5)) {
+                self.start_scan();
+            }
+            if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.search.clear();
+                search.surrender_focus();
+            }
+            if search.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !self.search.trim().is_empty()
+            {
+                let found = self.visible(Filter::All);
+                if let [only] = found.as_slice() {
+                    let id = self.games[*only].id.clone();
+                    self.apply(Action::Launch(id));
+                }
             }
             if !self.search.is_empty()
                 && icon_button_sized(
@@ -1233,7 +1341,7 @@ impl PlayNowApp {
                     ui,
                     icons::REFRESH,
                     false,
-                    "Actualiser : relire les launchers (jeux installés ou désinstallés)",
+                    "Actualiser : relire les launchers (jeux installés ou désinstallés) — F5",
                     vec2(BAR_H, BAR_H),
                 )
                 .clicked()
@@ -2011,7 +2119,12 @@ impl PlayNowApp {
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let mut drop_on: Option<MediaKind> = None;
 
-        egui::Window::new(format!("Jaquette et icône — {}", game.name))
+        let sgdb_key = self.settings.sgdb_key.trim().to_string();
+        let frame_nr = ctx.cumulative_frame_nr();
+        if ed.opened_frame == 0 {
+            ed.opened_frame = frame_nr;
+        }
+        let window = egui::Window::new(format!("Jaquette et icône — {}", game.name))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -2169,27 +2282,46 @@ impl PlayNowApp {
                                         todo.push((kind, MediaAction::Remove));
                                     }
                                 });
-                                if ui
-                                    .add_sized(
-                                        [W, 30.0],
-                                        egui::Button::new(format!(
-                                            "{}  Chercher sur Google Images",
-                                            icons::GLOBE
-                                        )),
+                                ui.horizontal(|ui| {
+                                    let has_key = !sgdb_key.is_empty();
+                                    let tip = if has_key {
+                                        "Choisir parmi les images de SteamGridDB"
+                                    } else {
+                                        "Ajoute ta clé SteamGridDB dans Paramètres → Apparence"
+                                    };
+                                    let r = ui
+                                        .add_enabled_ui(has_key, |ui| {
+                                            ui.add_sized(
+                                                [half, 30.0],
+                                                egui::Button::new(format!(
+                                                    "{}  SteamGridDB",
+                                                    icons::GRID
+                                                )),
+                                            )
+                                        })
+                                        .inner;
+                                    if r.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                                        todo.push((kind, MediaAction::Gallery));
+                                    }
+                                    if btn(
+                                        ui,
+                                        icons::GLOBE,
+                                        "Google Images",
+                                        &format!(
+                                            "Ouvre « \"{}\" {} » dans ton navigateur. Clic droit \
+                                             sur l'image voulue → « Copier l'image », puis « Coller ».",
+                                            game.cover_query(),
+                                            kind.search_word()
+                                        ),
                                     )
-                                    .on_hover_text(format!(
-                                        "Ouvre « \"{}\" {} » dans ton navigateur. Clic droit sur \
-                                         l'image voulue → « Copier l'image », puis « Coller ».",
-                                        game.cover_query(),
-                                        kind.search_word()
-                                    ))
                                     .clicked()
-                                {
-                                    let _ = open::that_detached(covers::google_images_url(
-                                        &game.cover_query(),
-                                        kind,
-                                    ));
-                                }
+                                    {
+                                        let _ = open::that_detached(covers::google_images_url(
+                                            &game.cover_query(),
+                                            kind,
+                                        ));
+                                    }
+                                });
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
                                     let field_w = W - 38.0 - ui.spacing().item_spacing.x;
@@ -2225,6 +2357,20 @@ impl PlayNowApp {
                      « Coller » ici. On peut aussi glisser un fichier sur une case.",
                 );
             });
+        // Galerie SteamGridDB (par-dessus la fenêtre).
+        let gallery_was_open = ed.gallery.is_some();
+        let gallery_rect = self.gallery_window(ctx, &mut ed, &game);
+        // Clic en dehors de la fenêtre (et de la galerie) ou Échap : on ferme.
+        if let Some(w) = window {
+            let outside = popup_dismissed(ctx, w.response.rect, ed.opened_frame);
+            let in_gallery = gallery_rect.is_some_and(|r| {
+                ctx.input(|i| i.pointer.interact_pos())
+                    .is_some_and(|p| r.contains(p))
+            });
+            if outside && !in_gallery && !gallery_was_open {
+                open = false;
+            }
+        }
 
         if let (Some(kind), Some(path)) = (drop_on, dropped.first()) {
             ed.busy[slot(kind)] = true;
@@ -2288,6 +2434,23 @@ impl PlayNowApp {
                 }
                 // Marquée « choisie » pour que l'automatique ne la remette pas.
                 MediaAction::Remove => self.set_media(&id, kind, None, true),
+                MediaAction::Gallery => {
+                    ed.gallery = Some(Gallery {
+                        kind,
+                        loading: true,
+                        images: Vec::new(),
+                        error: None,
+                        opened_frame: ctx.cumulative_frame_nr(),
+                    });
+                    let info = self.game(&id).map(|g| self.game_info(g));
+                    if let Some(info) = info {
+                        let _ = self.cover_tx.send(CoverJob::Gallery {
+                            game_id: id.clone(),
+                            kind,
+                            info,
+                        });
+                    }
+                }
                 MediaAction::Auto => {
                     if let Some(g) = self.game_mut(&id) {
                         match kind {
@@ -2303,6 +2466,114 @@ impl PlayNowApp {
         if open {
             self.media = Some(ed);
         }
+    }
+
+    /// Galerie SteamGridDB : miniatures à cliquer. Renvoie le cadre de la fenêtre.
+    fn gallery_window(
+        &mut self,
+        ctx: &egui::Context,
+        ed: &mut MediaEditor,
+        game: &Game,
+    ) -> Option<Rect> {
+        let g = ed.gallery.take()?;
+        let mut open = true;
+        let mut chosen: Option<String> = None;
+        let (cell, title) = match g.kind {
+            MediaKind::Cover => {
+                let w = 120.0;
+                (
+                    vec2(w, w * self.settings.cover_format.aspect()),
+                    "Jaquettes",
+                )
+            }
+            MediaKind::Icon => (vec2(84.0, 84.0), "Icônes"),
+        };
+        let resp = egui::Window::new(format!("SteamGridDB — {title} de {}", game.name))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(640.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_width(640.0);
+                if g.loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Recherche sur SteamGridDB…");
+                    });
+                    return;
+                }
+                if let Some(err) = &g.error {
+                    ui.label(RichText::new(err).color(p().orange));
+                    return;
+                }
+                hint(ui, "Clique sur une image pour l'utiliser.");
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(460.0)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            for img in &g.images {
+                                let (rect, r) = ui.allocate_exact_size(cell, Sense::click());
+                                let radius = CornerRadius::same(8);
+                                ui.painter().rect_filled(rect, radius, p().card);
+                                let thumb = std::path::PathBuf::from(&img.thumb);
+                                let tex = self.textures.borrow_mut().get(&thumb).cloned();
+                                match tex {
+                                    Some(t) => paint_texture_fit(ui, rect.shrink(4.0), &t, 6),
+                                    None => {
+                                        egui::Spinner::new().size(16.0).paint_at(
+                                            ui,
+                                            Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
+                                        );
+                                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                                    }
+                                }
+                                if r.hovered() {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        radius,
+                                        Stroke::new(2.0, p().accent),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                let r = r
+                                    .on_hover_text(format!("{} × {} px", img.width, img.height))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.clicked() {
+                                    chosen = Some(img.url.clone());
+                                }
+                            }
+                        });
+                    });
+            });
+        let rect = resp.as_ref().map(|r| r.response.rect);
+        if let Some(r) = rect
+            && popup_dismissed(ctx, r, g.opened_frame)
+        {
+            open = false;
+        }
+        if let Some(url) = chosen {
+            let kind = g.kind;
+            let i = slot(kind);
+            ed.busy[i] = true;
+            ed.error[i] = None;
+            self.apply_media(&game.id, kind, url);
+            open = false;
+        }
+        if open {
+            ed.gallery = Some(g);
+        } else {
+            // On ne garde pas les miniatures en mémoire.
+            for img in &g.images {
+                self.textures
+                    .borrow_mut()
+                    .forget(std::path::Path::new(&img.thumb));
+            }
+        }
+        rect
     }
 
     /// Applique une image choisie (fichier, lien, image collée) ; le travail se fait en
@@ -2323,6 +2594,9 @@ impl PlayNowApp {
     fn settings_view(&mut self, ui: &mut egui::Ui, page: SettingsPage) {
         page_title(ui, page.label());
         let tray_ok = self.tray.is_some();
+        let sgdb_status = self.sgdb_status.clone();
+        let sgdb_checking = self.sgdb_rx.is_some();
+        let mut sgdb_check = false;
         let s = &mut self.settings;
         match page {
             SettingsPage::General => {
@@ -2519,6 +2793,88 @@ impl PlayNowApp {
                         "Changer de format remplace les jaquettes automatiques (pas celles que tu as choisies).",
                     );
                 });
+                group(ui, "SteamGridDB", |ui| {
+                    hint(
+                        ui,
+                        "Facultatif : avec une clé gratuite, PlayNow va chercher sur SteamGridDB les \
+                         jaquettes et icônes des jeux qui n'en ont pas d'officielle (Riot, Battle.net, \
+                         jeux ajoutés à la main…), et tu peux y choisir une image dans « Jaquette et \
+                         icône ».",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("1.").strong());
+                        if ui
+                            .button(format!("{}  Se connecter et créer ma clé", icons::GLOBE))
+                            .on_hover_text(
+                                "Ouvre SteamGridDB : connexion avec ton compte Steam, puis \
+                                 « Generate API Key ».",
+                            )
+                            .clicked()
+                        {
+                            let _ = open::that_detached(crate::sgdb::KEY_PAGE);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("2.").strong());
+                        ui.label("Copie la clé affichée, puis :");
+                        if ui
+                            .button(format!("{}  Coller ma clé", icons::CLIPBOARD))
+                            .clicked()
+                            && let Ok(mut cb) = arboard::Clipboard::new()
+                            && let Ok(text) = cb.get_text()
+                        {
+                            s.sgdb_key = text.trim().to_string();
+                            sgdb_check = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut s.sgdb_key)
+                                .hint_text("Clé d'API SteamGridDB")
+                                .password(true)
+                                .desired_width(320.0),
+                        );
+                        if r.lost_focus() && !s.sgdb_key.trim().is_empty() {
+                            sgdb_check = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !s.sgdb_key.trim().is_empty(),
+                                egui::Button::new("Vérifier"),
+                            )
+                            .clicked()
+                        {
+                            sgdb_check = true;
+                        }
+                        if !s.sgdb_key.is_empty()
+                            && ui
+                                .button(icons::TRASH)
+                                .on_hover_text("Retirer la clé")
+                                .clicked()
+                        {
+                            s.sgdb_key.clear();
+                        }
+                    });
+                    let (text, color) = if s.sgdb_key.trim().is_empty() {
+                        (
+                            "Aucune clé : SteamGridDB n'est pas utilisé.".to_string(),
+                            p().muted,
+                        )
+                    } else if sgdb_checking {
+                        ("Vérification…".to_string(), p().muted)
+                    } else {
+                        match &sgdb_status {
+                            Some(Ok(())) => (
+                                format!("{}  Clé valide : SteamGridDB est utilisé.", icons::CHECK),
+                                p().green,
+                            ),
+                            Some(Err(e)) => (capitalize(e), p().orange),
+                            None => ("Clé non vérifiée.".to_string(), p().muted),
+                        }
+                    };
+                    ui.label(RichText::new(text).size(12.5).color(color));
+                });
             }
             SettingsPage::Covers => {
                 let mut missing = false;
@@ -2598,6 +2954,44 @@ impl PlayNowApp {
                 });
             }
         }
+        if sgdb_check {
+            self.sgdb_refresh = true;
+            self.check_sgdb_key();
+        }
+    }
+
+    /// Vérifie la clé SteamGridDB en arrière-plan.
+    fn check_sgdb_key(&mut self) {
+        let key = self.settings.sgdb_key.trim().to_string();
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let agent = crate::covers::make_agent();
+            let _ = tx.send((key.clone(), crate::sgdb::check_key(&agent, &key)));
+            ctx.request_repaint();
+        });
+        self.sgdb_rx = Some(rx);
+    }
+
+    /// Clé SteamGridDB valide : les jaquettes composées et les images manquantes sont
+    /// cherchées à nouveau.
+    fn refresh_with_sgdb(&mut self) {
+        let mut forgotten = Vec::new();
+        for g in &mut self.games {
+            if !g.cover_custom
+                && let Some(p) = g.cover.clone().filter(|p| covers::is_composed(p))
+            {
+                g.cover = None;
+                forgotten.push(p);
+            }
+        }
+        for p in forgotten {
+            self.textures.borrow_mut().forget(&p);
+            covers::remove_cached(&p);
+        }
+        self.auto_tried.clear();
+        config::save_library(&self.games);
+        self.queue_auto_covers();
     }
 
     fn integrations_view(&mut self, ui: &mut egui::Ui, source: Source) {
@@ -3173,6 +3567,10 @@ impl PlayNowApp {
         } else {
             "Ajouter un jeu"
         };
+        // Échap ferme (pas le clic en dehors : on perdrait ce qui a été tapé).
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -3365,7 +3763,12 @@ impl PlayNowApp {
         let input = &mut self.companion_input;
         let game = &mut self.games[idx];
 
-        egui::Window::new(format!("Programmes associés — {}", game.name))
+        let frame_nr = ctx.cumulative_frame_nr();
+        if self.companions_opened == 0 {
+            self.companions_opened = frame_nr;
+        }
+        let opened = self.companions_opened;
+        let window = egui::Window::new(format!("Programmes associés — {}", game.name))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3476,8 +3879,15 @@ impl PlayNowApp {
         if changed {
             config::save_library(&self.games);
         }
+        // Clic en dehors ou Échap : on ferme (sauf pendant le choix d'un fichier).
+        if let Some(w) = window
+            && popup_dismissed(ctx, w.response.rect, opened)
+        {
+            open = false;
+        }
         if !open {
             self.companions_for = None;
+            self.companions_opened = 0;
         }
     }
 

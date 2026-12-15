@@ -7,7 +7,8 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 - **Programmes associés** : lance un outil en même temps qu'un jeu (ex. Porofessor avec League of Legends) et ferme-le à la fin.
 - **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
 - **Le launcher se ferme tout seul** quand tu quittes le jeu, après un délai réglable.
-- **Jaquettes et icônes automatiques sans configuration** : images officielles (launcher, exécutable du jeu, client et boutique Steam) ; à la main : fichier, image collée ou lien.
+- **Jaquettes et icônes automatiques sans configuration** : images officielles (launcher, exécutable du jeu, boutiques Steam, Epic, GOG, Microsoft) ; en option, **SteamGridDB** avec une clé gratuite (Paramètres → Apparence) ; à la main : fichier, image collée, lien ou galerie SteamGridDB.
+- **Raccourcis** : Ctrl+F (chercher), Entrée (lancer le seul jeu trouvé), Échap (effacer, fermer une fenêtre), F5 (relire les launchers).
 - **Rangement par source**, temps de jeu, jeux récents.
 - **Zone de notification** (un clic affiche, un autre cache) et **démarrage avec le système**.
 - **Thèmes** : clair, sombre ou système × gris (par défaut), bleu, vert, rose ou **personnalisé** (n'importe quelle couleur). L'icône de l'application (fenêtre, barre des tâches, zone de notification) prend la couleur du thème, comme DualVoice.

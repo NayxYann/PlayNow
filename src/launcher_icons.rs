@@ -25,17 +25,95 @@ pub fn find_local(minecraft_dir: Option<&Path>) -> HashMap<Source, PathBuf> {
         .collect()
 }
 
-/// Complète avec les icônes des sites officiels pour les launchers non installés.
+/// Complète avec les icônes des sites officiels : launchers non installés, ou dont l'icône
+/// installée est trop petite pour être nette.
 pub fn add_web(mut icons: HashMap<Source, PathBuf>) -> HashMap<Source, PathBuf> {
     let agent = crate::covers::make_agent();
     for source in Source::ALL.into_iter().filter(|s| s.available()) {
-        if !icons.contains_key(&source)
+        let small = icons
+            .get(&source)
+            .and_then(|p| image::image_dimensions(p).ok())
+            .is_some_and(|(w, h)| w.max(h) < SHARP);
+        if (small || !icons.contains_key(&source))
             && let Some(p) = web_icon(&agent, source)
         {
             icons.insert(source, p);
         }
     }
     icons
+}
+
+/// En dessous de cette taille, une icône est floue dans sa vignette.
+const SHARP: u32 = 64;
+/// Taille gardée en cache.
+const SIZE: u32 = 128;
+
+/// Prépare une icône pour la page Intégrations : marges transparentes retirées, taille
+/// réduite, et fond clair sous une icône sombre sur fond transparent (sinon elle disparaît
+/// dans le thème sombre).
+fn finish(img: &image::DynamicImage) -> image::DynamicImage {
+    let rgba = img.to_rgba8();
+    // Cadre des pixels visibles.
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    let (mut lum, mut opaque, mut transparent) = (0.0f64, 0u64, 0u64);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        if p[3] > 24 {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            let l = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            lum += l * p[3] as f64 / 255.0;
+            opaque += 1;
+        } else {
+            transparent += 1;
+        }
+    }
+    if opaque == 0 {
+        return img.clone();
+    }
+    let cropped = image::imageops::crop_imm(&rgba, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    let mut out = image::DynamicImage::ImageRgba8(cropped);
+    if out.width().max(out.height()) > SIZE {
+        out = out.resize(SIZE, SIZE, image::imageops::FilterType::Lanczos3);
+    }
+    let dark = lum / opaque as f64 / 255.0 < 0.32;
+    let see_through = transparent * 5 > opaque;
+    if dark && see_through {
+        out = on_plate(&out);
+    }
+    out
+}
+
+/// Pose l'icône sur une plaque claire aux coins arrondis.
+fn on_plate(icon: &image::DynamicImage) -> image::DynamicImage {
+    let side = (icon.width().max(icon.height()) as f32 * 1.3).round() as u32;
+    let radius = side as f32 * 0.22;
+    let mut plate = image::RgbaImage::new(side, side);
+    for (x, y, p) in plate.enumerate_pixels_mut() {
+        // Coins arrondis (distance au coin intérieur).
+        let fx = (x as f32 + 0.5).min(side as f32 - x as f32 - 0.5);
+        let fy = (y as f32 + 0.5).min(side as f32 - y as f32 - 0.5);
+        let inside = if fx < radius && fy < radius {
+            let d = ((radius - fx).powi(2) + (radius - fy).powi(2)).sqrt();
+            (radius - d + 0.5).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        *p = image::Rgba([238, 239, 243, (inside * 255.0) as u8]);
+    }
+    let x = (side - icon.width()) / 2;
+    let y = (side - icon.height()) / 2;
+    image::imageops::overlay(&mut plate, &icon.to_rgba8(), x as i64, y as i64);
+    image::DynamicImage::ImageRgba8(plate)
+}
+
+/// Enregistre l'icône préparée dans le cache.
+fn save(source: Source, tag: &str, img: &image::DynamicImage) -> Option<PathBuf> {
+    let path = cache_dir().join(format!("{source:?}-{tag}-v2.png").to_lowercase());
+    let _ = std::fs::create_dir_all(cache_dir());
+    finish(img).save(&path).ok()?;
+    Some(path)
 }
 
 fn cache_dir() -> PathBuf {
@@ -67,28 +145,38 @@ fn website(source: Source) -> Option<&'static str> {
 /// gardée en cache : une seule requête par launcher.
 fn web_icon(agent: &ureq::Agent, source: Source) -> Option<PathBuf> {
     let site = website(source)?;
-    let cache = cache_dir().join(format!("{source:?}-web.png").to_lowercase());
+    let cache = cache_dir().join(format!("{source:?}-web-v2.png").to_lowercase());
     if cache.is_file() {
         return Some(cache);
     }
-    let url = format!("https://www.google.com/s2/favicons?domain={site}&sz=128");
-    let bytes = agent
-        .get(&url)
-        .call()
-        .ok()?
-        .body_mut()
-        .with_config()
-        .limit(2_000_000)
-        .read_to_vec()
-        .ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
-    // Une icône minuscule (16 px) serait floue : on garde la vignette.
-    if img.width() < 48 {
-        return None;
-    }
-    let _ = std::fs::create_dir_all(cache_dir());
-    img.save(&cache).ok()?;
-    Some(cache)
+    let download = |url: &str| -> Option<image::DynamicImage> {
+        let bytes = agent
+            .get(url)
+            .call()
+            .ok()?
+            .body_mut()
+            .with_config()
+            .limit(2_000_000)
+            .read_to_vec()
+            .ok()?;
+        image::load_from_memory(&bytes).ok()
+    };
+    // L'icône « écran d'accueil » des sites (180 px en général) est la plus nette ; sinon
+    // l'icône du site par le service de Google.
+    let img = [
+        format!("https://{site}/apple-touch-icon.png"),
+        format!("https://{site}/apple-touch-icon-precomposed.png"),
+    ]
+    .iter()
+    .filter_map(|u| download(u))
+    .find(|i| i.width() >= 96)
+    .or_else(|| {
+        download(&format!(
+            "https://www.google.com/s2/favicons?domain={site}&sz=256"
+        ))
+        .filter(|i| i.width() >= SHARP)
+    })?;
+    save(source, "web", &img)
 }
 
 #[cfg(windows)]
@@ -105,7 +193,7 @@ fn find(source: Source, minecraft_dir: Option<&Path>, entries: &Entries) -> Opti
         #[cfg(not(windows))]
         let _ = entries;
         let exe = candidates.into_iter().find(|p| p.is_file())?;
-        let cache = cache_dir().join(format!("{source:?}.png").to_lowercase());
+        let cache = cache_dir().join(format!("{source:?}-local-v2.png").to_lowercase());
         let fresh = |c: &Path| {
             let (Ok(a), Ok(b)) = (c.metadata(), exe.metadata()) else {
                 return false;
@@ -121,12 +209,12 @@ fn find(source: Source, minecraft_dir: Option<&Path>, entries: &Entries) -> Opti
             } else {
                 image::open(&exe).ok()?
             };
-            let _ = std::fs::create_dir_all(cache.parent()?);
-            img.save(&cache).ok()?;
+            return save(source, "local", &img);
         }
         Some(cache)
     } else {
-        linux_icon(linux_names(source))
+        let path = linux_icon(linux_names(source))?;
+        save(source, "local", &image::open(&path).ok()?)
     }
 }
 
@@ -311,5 +399,24 @@ mod tests {
         );
         let _ = std::fs::remove_file(p);
         assert_eq!(linux_icon(&["absent"]), None);
+    }
+
+    #[test]
+    fn icone_sombre_sur_plaque() {
+        // Icône noire sur fond transparent, avec une marge vide.
+        let mut img = image::RgbaImage::new(100, 100);
+        for x in 20..80 {
+            for y in 20..80 {
+                img.put_pixel(x, y, image::Rgba([10, 10, 10, 255]));
+            }
+        }
+        let out = finish(&image::DynamicImage::ImageRgba8(img)).to_rgba8();
+        // Marges retirées puis plaque claire autour (60 × 1,3 = 78).
+        assert_eq!(out.width(), 78);
+        assert!(out.get_pixel(39, 3)[0] > 200, "plaque claire");
+        assert!(out.get_pixel(39, 39)[0] < 30, "icône conservée");
+        // Une icône claire n'a pas de plaque.
+        let clair = image::RgbaImage::from_pixel(64, 64, image::Rgba([240, 240, 240, 255]));
+        assert_eq!(finish(&image::DynamicImage::ImageRgba8(clair)).width(), 64);
     }
 }

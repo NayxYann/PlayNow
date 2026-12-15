@@ -1,3 +1,29 @@
+## PlayNow 1.3.2
+
+### SteamGridDB
+
+- Nouveau dans **Paramètres → Apparence** : un bouton pour se connecter à SteamGridDB (compte Steam) et créer sa clé gratuite, un bouton pour la coller, et la vérification de la clé.
+- Avec une clé, les jeux sans jaquette ou icône officielle (Riot, Battle.net, jeux ajoutés à la main…) en reçoivent une de SteamGridDB ; les jaquettes composées sont remplacées.
+- Dans **Jaquette et icône**, un bouton **SteamGridDB** affiche les images du jeu : un clic pour en choisir une.
+
+### Plus agréable à utiliser
+
+- Les fenêtres **Jaquette et icône**, **SteamGridDB** et **Programmes associés** se ferment en cliquant en dehors ou avec Échap ; Échap ferme aussi « Ajouter un jeu ».
+- **Ctrl+F** pour chercher un jeu, **Échap** pour effacer la recherche, **Entrée** lance le jeu s'il est le seul trouvé ; **F5** relit les launchers.
+
+### Icônes des launchers
+
+- Plus nettes : icône « écran d'accueil » des sites officiels (180 px) en priorité, et icône installée trop petite remplacée.
+- Toujours visibles : une icône sombre sur fond transparent est posée sur une plaque claire ; marges vides retirées.
+
+### Téléchargement
+
+- **Windows** : `PlayNow-Setup-1.3.2.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.3.1
 
 - **Icônes de tous les launchers** : aussi trouvées via « Ajouter ou supprimer des programmes » de Windows ; pour un launcher non installé, l'icône de son site officiel (gardée en cache). Elles s'affichent aussi sur la page d'accueil du premier démarrage.
@@ -8,12 +34,6 @@
   - Xbox : affiche officielle de la boutique Microsoft ;
   - sans jaquette officielle (Riot Games, jeux ajoutés à la main…) : une jaquette composée avec l'icône du jeu sur un fond aux couleurs du launcher, au lieu d'une carte vide.
 - **La croix réduit dans la zone de notification** par défaut (réglage dans Paramètres → Général).
-
-### Téléchargement
-
-- **Windows** : `PlayNow-Setup-1.3.1.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
-- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
-- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ---
 

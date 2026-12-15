@@ -17,6 +17,7 @@ mod model;
 mod porofessor;
 mod runner;
 mod scan;
+mod sgdb;
 mod textures;
 mod theme;
 mod tray;

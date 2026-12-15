@@ -100,6 +100,8 @@ pub struct GameInfo {
     pub cover_url: Option<String>,
     /// Couleur de l'intégration (fond de la jaquette composée, en dernier recours).
     pub color: [u8; 3],
+    /// Clé SteamGridDB de l'utilisateur (images de la communauté), s'il en a une.
+    pub sgdb_key: Option<String>,
 }
 
 pub enum CoverJob {
@@ -114,6 +116,12 @@ pub enum CoverJob {
         game_id: String,
         kind: MediaKind,
         source: String,
+    },
+    /// Liste les images SteamGridDB du jeu (choix à la main).
+    Gallery {
+        game_id: String,
+        kind: MediaKind,
+        info: GameInfo,
     },
 }
 
@@ -132,6 +140,11 @@ pub enum CoverResult {
         game_id: String,
         kind: MediaKind,
         message: String,
+    },
+    Gallery {
+        game_id: String,
+        kind: MediaKind,
+        images: Result<Vec<crate::sgdb::Image>, String>,
     },
 }
 
@@ -185,6 +198,20 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
                     message,
                 },
             },
+            CoverJob::Gallery {
+                game_id,
+                kind,
+                info,
+            } => {
+                let key = info.sgdb_key.clone().unwrap_or_default();
+                let images = crate::sgdb::find_game(&agent, &key, &info.name, info.steam_appid)
+                    .and_then(|g| crate::sgdb::images(&agent, &key, g, kind, info.format));
+                CoverResult::Gallery {
+                    game_id,
+                    kind,
+                    images,
+                }
+            }
         };
         let _ = results.send(res);
         ctx.request_repaint();
@@ -198,6 +225,7 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
             let list = official_icons(agent, info, game_id);
             list.iter()
                 .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
+                .or_else(|| from_sgdb(agent, game_id, kind, info))
         }
         MediaKind::Cover => {
             let official = official_covers(agent, info);
@@ -205,6 +233,9 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
                 .iter()
                 .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
             {
+                return Some(p);
+            }
+            if let Some(p) = from_sgdb(agent, game_id, kind, info) {
                 return Some(p);
             }
             // Aucune jaquette officielle : une jaquette composée avec l'icône du jeu, pour
@@ -396,6 +427,38 @@ fn msstore_cover(agent: &ureq::Agent, id: &str) -> Option<String> {
     })
 }
 
+/// Première image SteamGridDB du jeu (si l'utilisateur a une clé).
+fn from_sgdb(
+    agent: &ureq::Agent,
+    game_id: &str,
+    kind: MediaKind,
+    info: &GameInfo,
+) -> Option<PathBuf> {
+    let key = info.sgdb_key.as_deref().filter(|k| !k.trim().is_empty())?;
+    let result = crate::sgdb::find_game(agent, key, &info.name, info.steam_appid)
+        .and_then(|g| crate::sgdb::images(agent, key, g, kind, info.format));
+    match result {
+        Ok(list) => list.iter().find_map(|img| {
+            let p = fetch(agent, &img.url, game_id, kind, None).ok()?;
+            config::log(format!(
+                "{} de « {} » : SteamGridDB ({}×{})",
+                kind.label(),
+                info.name,
+                img.width,
+                img.height
+            ));
+            Some(p)
+        }),
+        Err(e) => {
+            config::log(format!("{} de « {} » : {e}", kind.label(), info.name));
+            None
+        }
+    }
+}
+
+/// Préfixe des jaquettes composées : remplacées dès qu'une vraie jaquette est trouvable.
+pub const COMPOSED_PREFIX: &str = "compose-";
+
 /// Jaquette composée : fond dégradé de la couleur de l'intégration, icône du jeu au centre.
 fn composed_cover(agent: &ureq::Agent, game_id: &str, info: &GameInfo) -> Option<PathBuf> {
     let icon = official_icons(agent, info, game_id)
@@ -403,7 +466,17 @@ fn composed_cover(agent: &ureq::Agent, game_id: &str, info: &GameInfo) -> Option
         .filter(|c| !c.url.starts_with("http"))
         .find_map(|c| image::open(&c.url).ok())?;
     let img = compose(&icon, info.color, info.format);
-    store(img, false, game_id, MediaKind::Cover, None).ok()
+    let path = store(img, false, game_id, MediaKind::Cover, None).ok()?;
+    let name = format!("{COMPOSED_PREFIX}{}", path.file_name()?.to_string_lossy());
+    let renamed = path.with_file_name(name);
+    std::fs::rename(&path, &renamed).ok()?;
+    Some(renamed)
+}
+
+/// Jaquette composée par PlayNow (et non une vraie jaquette) ?
+pub fn is_composed(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(COMPOSED_PREFIX))
 }
 
 fn compose(icon: &image::DynamicImage, color: [u8; 3], format: CoverFormat) -> image::DynamicImage {

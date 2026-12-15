@@ -175,6 +175,8 @@ pub struct Settings {
     /// défaut.
     #[serde(deserialize_with = "lenient_sources")]
     pub source_order: Vec<Source>,
+    /// Clé d'API SteamGridDB (facultative) : jaquettes et icônes de la communauté.
+    pub sgdb_key: String,
     /// Porofessor avec les jeux Riot (Intégrations → Riot Games).
     pub porofessor: PorofessorSettings,
 }
@@ -229,6 +231,7 @@ impl Default for Settings {
             auto_covers: true,
             integrations,
             source_order: Vec::new(),
+            sgdb_key: String::new(),
             porofessor: PorofessorSettings::default(),
         }
     }
