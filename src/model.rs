@@ -273,6 +273,9 @@ pub struct Game {
     /// `launch` ouvre alors le launcher pour l'installer.
     #[serde(default = "yes")]
     pub installed: bool,
+    /// Icône d'avant SteamGridDB (option « toutes les icônes depuis SteamGridDB »).
+    #[serde(default)]
+    pub icon_saved: Option<SavedCover>,
 }
 
 /// Jaquette mise de côté : son fichier et si elle avait été choisie à la main.
@@ -319,6 +322,7 @@ impl Game {
             cover_url: None,
             cover_saved: None,
             installed: true,
+            icon_saved: None,
         }
     }
 

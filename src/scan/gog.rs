@@ -82,6 +82,7 @@ pub fn scan() -> Vec<Game> {
                 cover_url: Some(format!("gogapi:{game_id}")),
                 cover_saved: None,
                 installed: true,
+                icon_saved: None,
             });
         }
     }

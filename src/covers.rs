@@ -103,7 +103,7 @@ pub struct GameInfo {
     /// Clé SteamGridDB de l'utilisateur (images de la communauté), s'il en a une et que
     /// l'intégration du jeu y a droit.
     pub sgdb_key: Option<String>,
-    /// Jaquette SteamGridDB uniquement (remplacement de toutes les jaquettes).
+    /// Image SteamGridDB uniquement (remplacement de toutes les jaquettes ou icônes).
     pub sgdb_only: bool,
 }
 
@@ -245,13 +245,13 @@ fn process(agent: &ureq::Agent, job: CoverJob) -> CoverResult {
 /// Attribution automatique : la meilleure image officielle disponible.
 fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) -> Option<PathBuf> {
     match kind {
+        _ if info.sgdb_only => from_sgdb(agent, game_id, kind, info),
         MediaKind::Icon => {
             let list = official_icons(agent, info, game_id);
             list.iter()
                 .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
                 .or_else(|| from_sgdb(agent, game_id, kind, info))
         }
-        MediaKind::Cover if info.sgdb_only => from_sgdb(agent, game_id, kind, info),
         MediaKind::Cover => {
             let official = official_covers(agent, info);
             if let Some(p) = official

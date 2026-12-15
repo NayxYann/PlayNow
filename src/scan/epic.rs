@@ -439,6 +439,7 @@ fn scan_manifests(dir: &std::path::Path) -> Vec<Game> {
             cover_url: m.catalog_item_id.clone(),
             cover_saved: None,
             installed: true,
+            icon_saved: None,
         });
     }
     games

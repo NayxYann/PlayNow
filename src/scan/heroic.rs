@@ -41,6 +41,7 @@ fn make_game(app: &str, runner: &str, title: String, install: Option<PathBuf>) -
         cover_url: None,
         cover_saved: None,
         installed: true,
+        icon_saved: None,
     }
 }
 

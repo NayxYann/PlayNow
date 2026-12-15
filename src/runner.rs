@@ -734,6 +734,7 @@ mod tests {
             cover_url: None,
             cover_saved: None,
             installed: true,
+            icon_saved: None,
         }
     }
 

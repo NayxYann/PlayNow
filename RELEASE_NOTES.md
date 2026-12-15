@@ -8,6 +8,14 @@
 - L'ancien launcher Epic reste pris en charge.
 - Icône de l'intégration Epic trouvée aussi avec le nouveau launcher.
 
+### SteamGridDB : icônes
+
+- Nouvelle option **« Remplacer aussi toutes les icônes par celles de SteamGridDB »** (Paramètres → Apparence), en plus des jaquettes : l'icône la plus populaire de chaque jeu, pour les intégrations choisies. Décocher remet les icônes d'avant, y compris celles choisies à la main.
+
+### Bibliothèque
+
+- Interrupteur **« Non installés »** dans la barre de gauche (avec le nombre de jeux) pour afficher ou cacher les jeux possédés non installés.
+
 ## PlayNow 2.0 bêta 2
 
 Corrections après un tour complet des intégrations et de l'application.

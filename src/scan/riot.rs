@@ -127,6 +127,7 @@ fn scan_in(data: &Path) -> Vec<Game> {
             cover_url: None,
             cover_saved: None,
             installed: true,
+            icon_saved: None,
         });
     }
     games

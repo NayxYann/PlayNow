@@ -743,8 +743,12 @@ impl PlayNowApp {
         if let Some(g) = self.game_mut(id) {
             // Une jaquette choisie à la main remplace aussi celle mise de côté par
             // SteamGridDB : c'est elle qui restera.
-            if kind == MediaKind::Cover && custom {
-                dropped = g.cover_saved.take().and_then(|s| s.path);
+            if custom {
+                let saved = match kind {
+                    MediaKind::Cover => &mut g.cover_saved,
+                    MediaKind::Icon => &mut g.icon_saved,
+                };
+                dropped = saved.take().and_then(|s| s.path);
             }
             let (slot, flag) = match kind {
                 MediaKind::Cover => (&mut g.cover, &mut g.cover_custom),
@@ -763,48 +767,58 @@ impl PlayNowApp {
     /// Option « toutes les jaquettes depuis SteamGridDB » : demande les jaquettes des jeux
     /// concernés, et remet en place celles d'avant pour les autres.
     fn sync_sgdb_all(&mut self) {
-        let on = self.settings.sgdb_all_covers;
         let mut jobs = Vec::new();
         let mut forgotten = Vec::new();
-        for g in &mut self.games {
-            let wanted = on && self.settings.sgdb_for(g.source);
-            if wanted {
-                if g.cover_saved.is_none()
-                    && !self.sgdb_pending.contains(&g.id)
-                    && !self.sgdb_tried.contains(&g.id)
-                {
-                    jobs.push(g.id.clone());
+        for kind in [MediaKind::Cover, MediaKind::Icon] {
+            let on = match kind {
+                MediaKind::Cover => self.settings.sgdb_all_covers,
+                MediaKind::Icon => self.settings.sgdb_all_icons,
+            };
+            for g in &mut self.games {
+                let wanted = on && self.settings.sgdb_for(g.source);
+                let key = media_key(&g.id, kind);
+                let (slot, custom, saved) = match kind {
+                    MediaKind::Cover => (&mut g.cover, &mut g.cover_custom, &mut g.cover_saved),
+                    MediaKind::Icon => (&mut g.icon, &mut g.icon_custom, &mut g.icon_saved),
+                };
+                if wanted {
+                    if saved.is_none()
+                        && !self.sgdb_pending.contains(&key)
+                        && !self.sgdb_tried.contains(&key)
+                    {
+                        jobs.push((g.id.clone(), kind));
+                    }
+                } else if let Some(old) = saved.take() {
+                    if *slot != old.path
+                        && let Some(current) = slot.take()
+                    {
+                        covers::remove_cached(&current);
+                        forgotten.push(current);
+                    }
+                    *slot = old.path;
+                    *custom = old.custom;
                 }
-            } else if let Some(saved) = g.cover_saved.take() {
-                if g.cover != saved.path
-                    && let Some(current) = g.cover.take()
-                {
-                    covers::remove_cached(&current);
-                    forgotten.push(current);
-                }
-                g.cover = saved.path;
-                g.cover_custom = saved.custom;
             }
         }
         for p in forgotten {
             self.textures.borrow_mut().forget(&p);
         }
         config::save_library(&self.games);
-        for id in jobs {
+        for (id, kind) in jobs {
             let Some(info) = self.game(&id).map(|g| covers::GameInfo {
                 sgdb_only: true,
                 ..self.game_info(g)
             }) else {
                 continue;
             };
-            self.sgdb_pending.insert(id.clone());
+            self.sgdb_pending.insert(media_key(&id, kind));
             let _ = self.cover_tx.send(CoverJob::Auto {
                 game_id: id,
-                kind: MediaKind::Cover,
+                kind,
                 info,
             });
         }
-        // Jeux revenus à « aucune jaquette » : l'automatique habituel reprend.
+        // Jeux revenus à « aucune image » : l'automatique habituel reprend.
         self.queue_auto_covers();
     }
 
@@ -1079,22 +1093,41 @@ impl PlayNowApp {
                 kind,
                 path,
                 custom: false,
-            } if kind == MediaKind::Cover && self.sgdb_pending.remove(&game_id) => {
+            } if self.sgdb_pending.remove(&media_key(&game_id, kind)) => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
-                // Jaquette SteamGridDB : l'ancienne est mise de côté (et non supprimée).
-                let wanted = self.settings.sgdb_all_covers;
+                // Image SteamGridDB : l'ancienne est mise de côté (et non supprimée).
+                let wanted = match kind {
+                    MediaKind::Cover => self.settings.sgdb_all_covers,
+                    MediaKind::Icon => self.settings.sgdb_all_icons,
+                };
+                let mut forget = None;
                 match self.game_mut(&game_id) {
-                    Some(g) if wanted && g.cover_saved.is_none() => {
-                        let old = g.cover.replace(path);
-                        g.cover_saved = Some(model::SavedCover {
-                            path: old,
-                            custom: g.cover_custom,
-                        });
-                        g.cover_custom = false;
-                        config::save_library(&self.games);
+                    Some(g) => {
+                        let (slot, custom, saved) = match kind {
+                            MediaKind::Cover => {
+                                (&mut g.cover, &mut g.cover_custom, &mut g.cover_saved)
+                            }
+                            MediaKind::Icon => (&mut g.icon, &mut g.icon_custom, &mut g.icon_saved),
+                        };
+                        if wanted && saved.is_none() {
+                            let old = slot.replace(path);
+                            *saved = Some(model::SavedCover {
+                                path: old.clone(),
+                                custom: *custom,
+                            });
+                            *custom = false;
+                            forget = old;
+                        } else {
+                            covers::remove_cached(&path);
+                        }
                     }
-                    _ => covers::remove_cached(&path),
+                    None => covers::remove_cached(&path),
                 }
+                // L'ancienne image n'est plus affichée (mais gardée sur le disque).
+                if let Some(old) = forget {
+                    self.textures.borrow_mut().forget(&old);
+                }
+                config::save_library(&self.games);
             }
             CoverResult::Applied {
                 game_id,
@@ -1103,9 +1136,11 @@ impl PlayNowApp {
                 custom,
             } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
+                // Image choisie à la main, ou image SteamGridDB en place (option « toutes les
+                // images ») : l'automatique habituel ne la remplace pas.
                 let already_custom = self.game(&game_id).is_some_and(|g| match kind {
-                    MediaKind::Cover => g.cover_custom,
-                    MediaKind::Icon => g.icon_custom,
+                    MediaKind::Cover => g.cover_custom || g.cover_saved.is_some(),
+                    MediaKind::Icon => g.icon_custom || g.icon_saved.is_some(),
                 });
                 // Une image choisie à la main n'est jamais écrasée par l'automatique.
                 if !custom && already_custom {
@@ -1149,9 +1184,10 @@ impl PlayNowApp {
             }
             CoverResult::NotFound { game_id, kind } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
-                if kind == MediaKind::Cover && self.sgdb_pending.remove(&game_id) {
-                    // Pas de jaquette SteamGridDB : le jeu garde la sienne.
-                    self.sgdb_tried.insert(game_id);
+                let key = media_key(&game_id, kind);
+                if self.sgdb_pending.remove(&key) {
+                    // Pas d'image SteamGridDB : le jeu garde la sienne.
+                    self.sgdb_tried.insert(key);
                     return;
                 }
                 if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == game_id) {
@@ -1375,6 +1411,7 @@ impl PlayNowApp {
             }
         }
         if old.sgdb_all_covers != new.sgdb_all_covers
+            || old.sgdb_all_icons != new.sgdb_all_icons
             || old.sgdb_excluded != new.sgdb_excluded
             || old.sgdb_key.trim() != new.sgdb_key.trim()
         {
@@ -1835,6 +1872,22 @@ impl PlayNowApp {
         }
         if hidden == 0 && self.filter == Filter::Hidden {
             self.filter = Filter::All;
+        }
+        // Jeux possédés non installés : affichés ou non, en un clic.
+        let missing = self
+            .games
+            .iter()
+            .filter(|g| !g.installed && !self.is_hidden(&g.id))
+            .count();
+        if missing > 0 {
+            sidebar_switch(
+                ui,
+                icons::DOWNLOAD,
+                "Non installés",
+                missing,
+                &mut self.settings.show_uninstalled,
+            )
+            .on_hover_text("Afficher aussi les jeux possédés mais pas installés");
         }
         ui.add_space(14.0);
         side_title(ui, "SOURCES");
@@ -3287,14 +3340,18 @@ impl PlayNowApp {
                             &mut s.sgdb_all_covers,
                             "Remplacer toutes les jaquettes par celles de SteamGridDB",
                         );
+                        ui.checkbox(
+                            &mut s.sgdb_all_icons,
+                            "Remplacer aussi toutes les icônes par celles de SteamGridDB",
+                        );
                         hint(
                             ui,
-                            "La jaquette la plus populaire de chaque jeu, y compris à la place des \
-                             jaquettes officielles ou choisies à la main. Décocher remet les \
-                             jaquettes d'avant.",
+                            "L'image la plus populaire de chaque jeu, y compris à la place des \
+                             images officielles ou choisies à la main. Décocher remet les \
+                             jaquettes ou les icônes d'avant.",
                         );
                         ui.add_space(6.0);
-                        ui.label("Intégrations qui reçoivent des jaquettes SteamGridDB :");
+                        ui.label("Intégrations qui reçoivent des images SteamGridDB :");
                         ui.horizontal_wrapped(|ui| {
                             for source in Source::ALL.into_iter().filter(|x| x.available()) {
                                 let mut on = !s.sgdb_excluded.contains(&source);
@@ -5231,6 +5288,60 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
     ui.painter().circle_filled(
         Pos2::new(x, rect.center().y),
+        r - 3.0,
+        if *on { p().on_accent } else { p().text },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Ligne de la barre de gauche avec un interrupteur (toute la ligne est cliquable).
+fn sidebar_switch(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    count: usize,
+    on: &mut bool,
+) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(p().radius.min(8)),
+            p().button.gamma_multiply(0.7),
+        );
+    }
+    let y = rect.center().y;
+    paint_icon(
+        painter,
+        Pos2::new(rect.left() + 16.0, y),
+        icon,
+        16.0,
+        if *on { p().accent } else { p().muted },
+    );
+    painter.text(
+        Pos2::new(rect.left() + 34.0, y),
+        Align2::LEFT_CENTER,
+        format!("{label}  {count}"),
+        FontId::proportional(14.5),
+        if *on { p().text } else { p().muted },
+    );
+    // Interrupteur à droite.
+    let t = ui.ctx().animate_bool(resp.id.with("on"), *on);
+    let sw = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), vec2(32.0, 18.0));
+    let r = sw.height() / 2.0;
+    painter.rect_filled(
+        sw,
+        CornerRadius::same(r as u8),
+        if *on { p().accent } else { p().button_hover },
+    );
+    let x = egui::lerp((sw.left() + r)..=(sw.right() - r), t);
+    painter.circle_filled(
+        Pos2::new(x, y),
         r - 3.0,
         if *on { p().on_accent } else { p().text },
     );

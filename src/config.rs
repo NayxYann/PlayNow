@@ -182,6 +182,8 @@ pub struct Settings {
     pub sgdb_key: String,
     /// Remplacer toutes les jaquettes par la plus populaire de SteamGridDB.
     pub sgdb_all_covers: bool,
+    /// Remplacer aussi toutes les icônes par celles de SteamGridDB (les plus populaires).
+    pub sgdb_all_icons: bool,
     /// Intégrations exclues de SteamGridDB (jamais de jaquette SteamGridDB pour leurs jeux).
     #[serde(deserialize_with = "lenient_sources")]
     pub sgdb_excluded: Vec<Source>,
@@ -250,6 +252,7 @@ impl Default for Settings {
             source_order: Vec::new(),
             sgdb_key: String::new(),
             sgdb_all_covers: false,
+            sgdb_all_icons: false,
             sgdb_excluded: Vec::new(),
             hidden_games: Vec::new(),
             steam_api_key: String::new(),
