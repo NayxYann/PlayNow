@@ -18,6 +18,7 @@ mod porofessor;
 mod runner;
 mod scan;
 mod sgdb;
+mod taskbar;
 mod textures;
 mod theme;
 mod tray;

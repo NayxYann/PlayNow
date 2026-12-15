@@ -1,3 +1,29 @@
+## PlayNow 1.3.3
+
+### Nouveau logo
+
+- Une **manette** blanche remplace le ▶ : même gabarit qu'avant (carré arrondi, couleur unie).
+- Icône de base (exécutable, installeur, raccourci épinglé) **violette** ; partout ailleurs, la couleur du thème, **barre des tâches comprise**, mise à jour dès qu'on change de thème.
+
+### SteamGridDB
+
+- Option **« Remplacer toutes les jaquettes par celles de SteamGridDB »** (la plus populaire de chaque jeu) ; la décocher remet les jaquettes d'avant, y compris celles choisies à la main.
+- Choix des **intégrations** qui reçoivent des jaquettes SteamGridDB (par exemple Riot oui, Steam non).
+- Les icônes ne sont jamais prises sur SteamGridDB automatiquement.
+
+### Interface
+
+- Le bouton **Actualiser** tourne pendant la relecture des launchers.
+- Icônes des intégrations plus propres : la plus grande icône déclarée par le site officiel (comme les raccourcis d'un navigateur), coins arrondis pour les icônes carrées pleines, plaque claire sous les icônes sombres.
+
+### Téléchargement
+
+- **Windows** : `PlayNow-Setup-1.3.3.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.3.2
 
 ### SteamGridDB
@@ -15,12 +41,6 @@
 
 - Plus nettes : icône « écran d'accueil » des sites officiels (180 px) en priorité, et icône installée trop petite remplacée.
 - Toujours visibles : une icône sombre sur fond transparent est posée sur une plaque claire ; marges vides retirées.
-
-### Téléchargement
-
-- **Windows** : `PlayNow-Setup-1.3.2.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
-- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
-- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ---
 

@@ -251,6 +251,17 @@ pub struct Game {
     /// `gogapi:<id>` (GOG) ou `msstore:<id>` (Xbox / Microsoft Store).
     #[serde(default)]
     pub cover_url: Option<String>,
+    /// Jaquette d'avant SteamGridDB (option « toutes les jaquettes depuis SteamGridDB ») :
+    /// remise en place quand l'option est désactivée.
+    #[serde(default)]
+    pub cover_saved: Option<SavedCover>,
+}
+
+/// Jaquette mise de côté : son fichier et si elle avait été choisie à la main.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedCover {
+    pub path: Option<PathBuf>,
+    pub custom: bool,
 }
 
 /// Programme associé à un jeu : lancé avec lui, éventuellement fermé à la fin de la partie.
@@ -288,6 +299,7 @@ impl Game {
             icon_source: None,
             cover_source: None,
             cover_url: None,
+            cover_saved: None,
         }
     }
 

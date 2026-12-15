@@ -85,6 +85,7 @@ pub fn scan() -> Vec<Game> {
                 .or_else(|| lutris_file(&["lutris/icons"], &format!("{}.png", e.slug))),
             cover_source: lutris_file(&COVER_DIRS, &format!("{}.jpg", e.slug)),
             cover_url: None,
+            cover_saved: None,
         })
         .collect()
 }

@@ -125,6 +125,7 @@ fn scan_in(data: &Path) -> Vec<Game> {
             icon_source,
             cover_source: None,
             cover_url: None,
+            cover_saved: None,
         });
     }
     games

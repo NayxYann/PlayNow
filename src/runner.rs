@@ -630,6 +630,7 @@ mod tests {
             icon_source: None,
             cover_source: None,
             cover_url: None,
+            cover_saved: None,
         }
     }
 

@@ -1,14 +1,13 @@
-//! Icône de PlayNow, dessinée par le code : un carré arrondi (bleu de DualVoice pour l'icône de
-//! base, couleur du thème dans l'application) avec un
-//! triangle « lecture » blanc. Même gabarit que l'icône de DualVoice (marge de 4 %, coins
-//! arrondis, couleur unie, symbole blanc), pour la fenêtre, la zone de notification,
-//! l'exécutable Windows et l'AppImage.
+//! Icône de PlayNow, dessinée par le code : une manette blanche dans un carré arrondi de
+//! couleur unie (violet pour l'icône de base, couleur du thème dans l'application). Même
+//! gabarit que l'icône de DualVoice (marge de 4 %, coins arrondis, symbole blanc), pour la
+//! fenêtre, la barre des tâches, la zone de notification, l'exécutable et l'AppImage.
 
 use eframe::egui::Color32;
 
-/// Bleu de l'icône de base, le même que celui de DualVoice : exécutable, installeur,
-/// AppImage. Dans l'application, l'icône prend la couleur du thème.
-pub const BRAND: Color32 = Color32::from_rgb(59, 130, 246);
+/// Violet de l'icône de base : exécutable, installeur, AppImage, raccourci épinglé. Dans
+/// l'application, l'icône prend la couleur du thème.
+pub const BRAND: Color32 = Color32::from_rgb(124, 77, 255);
 
 /// Pixels RGBA (non prémultipliés) d'une icône carrée de `size` pixels.
 ///
@@ -29,12 +28,9 @@ pub fn rgba(size: u32, background: Color32, _foreground: Color32) -> Vec<u8> {
             let mut color = [0.0f32; 4];
             let badge = coverage(sdf_round_box(px, py, 0.92, 0.32), n);
             blend(&mut color, accent, badge);
-            // Triangle « lecture » aux coins arrondis, décalé à droite pour paraître centré.
-            let play = coverage(
-                sdf_triangle(px, py, (-0.27, -0.46), (0.53, 0.0), (-0.27, 0.46)) - 0.07,
-                n,
-            );
-            blend(&mut color, [255.0, 255.0, 255.0], play * badge);
+            // Manette blanche, croix et boutons découpés.
+            let pad = pad_coverage(px, py, n);
+            blend(&mut color, [255.0, 255.0, 255.0], pad * badge);
             out.extend_from_slice(&[
                 color[0].round() as u8,
                 color[1].round() as u8,
@@ -71,21 +67,33 @@ fn sdf_round_box(x: f32, y: f32, half: f32, radius: f32) -> f32 {
     outside + qx.max(qy).min(0.0) - radius
 }
 
-/// Distance signée à un triangle (négative à l'intérieur).
-fn sdf_triangle(x: f32, y: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
-    let seg = |p: (f32, f32), q: (f32, f32)| {
-        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
-        let (wx, wy) = (x - p.0, y - p.1);
-        let h = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
-        let (dx, dy) = (wx - ex * h, wy - ey * h);
-        (dx * dx + dy * dy, ex * wy - ey * wx)
-    };
-    let (d1, s1) = seg(a, b);
-    let (d2, s2) = seg(b, c);
-    let (d3, s3) = seg(c, a);
-    let d = d1.min(d2).min(d3).sqrt();
-    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
-    if inside { -d } else { d }
+fn sdf_rect(x: f32, y: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = x.abs() - hx + r;
+    let qy = y.abs() - hy + r;
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn sdf_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r
+}
+
+/// Union douce (raccord arrondi entre deux formes).
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b + (a - b) * h - k * h * (1.0 - h)
+}
+
+/// Couverture (0 à 1) de la manette au point (x, y) de [-1, 1] : corps arrondi avec deux
+/// poignées, croix directionnelle à gauche et deux boutons à droite découpés dedans.
+fn pad_coverage(x: f32, y: f32, n: f32) -> f32 {
+    let top = sdf_rect(x, y + 0.06, 0.64, 0.25, 0.22);
+    let left = sdf_circle(x, y, -0.40, 0.18, 0.27);
+    let right = sdf_circle(x, y, 0.40, 0.18, 0.27);
+    let body = smooth_min(smooth_min(top, left, 0.12), right, 0.12);
+    let (dx, dy) = (x + 0.36, y + 0.04);
+    let dpad = sdf_rect(dx, dy, 0.15, 0.05, 0.02).min(sdf_rect(dx, dy, 0.05, 0.15, 0.02));
+    let buttons = sdf_circle(x, y, 0.29, -0.10, 0.075).min(sdf_circle(x, y, 0.45, 0.02, 0.075));
+    coverage(body, n) * (1.0 - coverage(dpad, n).max(coverage(buttons, n)))
 }
 
 #[cfg(test)]

@@ -81,8 +81,28 @@ fn finish(img: &image::DynamicImage) -> image::DynamicImage {
     let see_through = transparent * 5 > opaque;
     if dark && see_through {
         out = on_plate(&out);
+    } else if !see_through {
+        // Icône carrée pleine (fond blanc, noir…) : coins arrondis comme une icône d'appli.
+        out = round_corners(&out);
     }
     out
+}
+
+/// Arrondit les coins d'une image pleine (rayon de 22 %).
+fn round_corners(img: &image::DynamicImage) -> image::DynamicImage {
+    let mut rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as f32, rgba.height() as f32);
+    let radius = w.min(h) * 0.22;
+    for (x, y, p) in rgba.enumerate_pixels_mut() {
+        let fx = (x as f32 + 0.5).min(w - x as f32 - 0.5);
+        let fy = (y as f32 + 0.5).min(h - y as f32 - 0.5);
+        if fx < radius && fy < radius {
+            let d = ((radius - fx).powi(2) + (radius - fy).powi(2)).sqrt();
+            let k = (radius - d + 0.5).clamp(0.0, 1.0);
+            p[3] = (p[3] as f32 * k) as u8;
+        }
+    }
+    image::DynamicImage::ImageRgba8(rgba)
 }
 
 /// Pose l'icône sur une plaque claire aux coins arrondis.
@@ -110,7 +130,7 @@ fn on_plate(icon: &image::DynamicImage) -> image::DynamicImage {
 
 /// Enregistre l'icône préparée dans le cache.
 fn save(source: Source, tag: &str, img: &image::DynamicImage) -> Option<PathBuf> {
-    let path = cache_dir().join(format!("{source:?}-{tag}-v2.png").to_lowercase());
+    let path = cache_dir().join(format!("{source:?}-{tag}-v3.png").to_lowercase());
     let _ = std::fs::create_dir_all(cache_dir());
     finish(img).save(&path).ok()?;
     Some(path)
@@ -120,62 +140,172 @@ fn cache_dir() -> PathBuf {
     crate::config::data_dir().join("launchers")
 }
 
-/// Site officiel de chaque launcher (pour son icône quand il n'est pas installé).
-fn website(source: Source) -> Option<&'static str> {
-    Some(match source {
-        Source::Steam => "store.steampowered.com",
-        Source::Epic => "store.epicgames.com",
-        Source::Gog => "www.gog.com",
-        Source::Heroic => "heroicgameslauncher.com",
-        Source::Lutris => "lutris.net",
-        Source::Riot => "www.riotgames.com",
-        Source::MultiMc => "prismlauncher.org",
-        Source::BattleNet => "battle.net",
-        Source::Ea => "www.ea.com",
-        Source::Ubisoft => "www.ubisoft.com",
-        Source::Xbox => "www.xbox.com",
-        Source::Rockstar => "www.rockstargames.com",
-        Source::Itch => "itch.io",
-        Source::Bottles => "usebottles.com",
-        Source::Manual => return None,
-    })
+/// Sites officiels de chaque launcher (pour son icône quand il n'est pas installé).
+fn websites(source: Source) -> &'static [&'static str] {
+    match source {
+        Source::Steam => &["store.steampowered.com", "steamcommunity.com"],
+        Source::Epic => &["store.epicgames.com", "www.epicgames.com"],
+        Source::Gog => &["www.gog.com"],
+        Source::Heroic => &["heroicgameslauncher.com"],
+        Source::Lutris => &["lutris.net"],
+        Source::Riot => &["www.riotgames.com"],
+        Source::MultiMc => &["prismlauncher.org"],
+        Source::BattleNet => &["battle.net", "download.battle.net", "www.blizzard.com"],
+        Source::Ea => &["www.ea.com"],
+        Source::Ubisoft => &["www.ubisoft.com", "store.ubisoft.com"],
+        Source::Xbox => &["www.xbox.com"],
+        Source::Rockstar => &["www.rockstargames.com"],
+        Source::Itch => &["itch.io"],
+        Source::Bottles => &["usebottles.com"],
+        Source::Manual => &[],
+    }
+}
+
+/// Valeur d'un attribut dans une balise HTML (`href="…"`, `sizes='…'`).
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(name) {
+        let start = from + i;
+        from = start + name.len();
+        let before = lower[..start].chars().last().unwrap_or(' ');
+        let rest = lower[from..].trim_start();
+        if !(before.is_whitespace() || before == '<') || !rest.starts_with('=') {
+            continue;
+        }
+        let value = tag[tag.len() - rest.len() + 1..].trim_start();
+        let (quote, body) = match value.chars().next()? {
+            q @ ('"' | '\'') => (q, &value[1..]),
+            _ => (' ', value),
+        };
+        let end = body
+            .find(|c: char| c == quote || (quote == ' ' && (c == '>' || c.is_whitespace())))
+            .unwrap_or(body.len());
+        return Some(body[..end].replace("&amp;", "&"));
+    }
+    None
+}
+
+/// Adresse absolue d'une ressource du site.
+fn absolute(site: &str, href: &str) -> String {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        href.to_string()
+    } else if let Some(rest) = href.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if href.starts_with('/') {
+        format!("https://{site}{href}")
+    } else {
+        format!("https://{site}/{href}")
+    }
+}
+
+/// Taille annoncée (`sizes="180x180"` → 180 ; inconnue → 0).
+fn announced_size(sizes: &str) -> u32 {
+    sizes
+        .split_whitespace()
+        .filter_map(|s| s.split(['x', 'X']).next()?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Icônes déclarées par une page d'accueil (balises `<link rel="…icon…">` et manifeste
+/// d'application web), de la plus grande à la plus petite.
+pub fn page_icons(site: &str, html: &str) -> (Vec<(u32, String)>, Option<String>) {
+    let mut icons = Vec::new();
+    let mut manifest = None;
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<link") {
+        let start = from + i;
+        let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
+        let tag = &html[start..end];
+        from = end;
+        let rel = html_attr(tag, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some(href) = html_attr(tag, "href") else {
+            continue;
+        };
+        if rel.contains("manifest") {
+            manifest = Some(absolute(site, &href));
+        } else if rel.contains("icon") && !rel.contains("mask") && !href.ends_with(".svg") {
+            let mut size = announced_size(&html_attr(tag, "sizes").unwrap_or_default());
+            if size == 0 && rel.contains("apple-touch") {
+                size = 180;
+            }
+            icons.push((size, absolute(site, &href)));
+        }
+    }
+    icons.sort_by_key(|i| std::cmp::Reverse(i.0));
+    (icons, manifest)
 }
 
 /// Icône publiée par le site du launcher (service d'icônes de sites de Google, 128 px),
 /// gardée en cache : une seule requête par launcher.
 fn web_icon(agent: &ureq::Agent, source: Source) -> Option<PathBuf> {
-    let site = website(source)?;
-    let cache = cache_dir().join(format!("{source:?}-web-v2.png").to_lowercase());
+    let cache = cache_dir().join(format!("{source:?}-web-v3.png").to_lowercase());
     if cache.is_file() {
         return Some(cache);
     }
-    let download = |url: &str| -> Option<image::DynamicImage> {
-        let bytes = agent
+    let get = |url: &str, limit: u64| -> Option<Vec<u8>> {
+        agent
             .get(url)
             .call()
             .ok()?
             .body_mut()
             .with_config()
-            .limit(2_000_000)
+            .limit(limit)
             .read_to_vec()
-            .ok()?;
-        image::load_from_memory(&bytes).ok()
+            .ok()
     };
-    // L'icône « écran d'accueil » des sites (180 px en général) est la plus nette ; sinon
-    // l'icône du site par le service de Google.
-    let img = [
-        format!("https://{site}/apple-touch-icon.png"),
-        format!("https://{site}/apple-touch-icon-precomposed.png"),
-    ]
-    .iter()
-    .filter_map(|u| download(u))
-    .find(|i| i.width() >= 96)
-    .or_else(|| {
-        download(&format!(
-            "https://www.google.com/s2/favicons?domain={site}&sz=256"
-        ))
-        .filter(|i| i.width() >= SHARP)
-    })?;
+    let image = |url: &str| -> Option<image::DynamicImage> {
+        image::load_from_memory(&get(url, 3_000_000)?).ok()
+    };
+    for site in websites(source) {
+        // 1. Icônes déclarées par la page d'accueil et son manifeste (comme un navigateur
+        //    pour ses raccourcis), de la plus grande à la plus petite.
+        let mut candidates: Vec<(u32, String)> = Vec::new();
+        if let Some(html) = get(&format!("https://{site}/"), 1_500_000) {
+            let (icons, manifest) = page_icons(site, &String::from_utf8_lossy(&html));
+            candidates.extend(icons);
+            if let Some(m) = manifest
+                && let Some(bytes) = get(&m, 500_000)
+                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                for icon in v
+                    .get("icons")
+                    .and_then(|i| i.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(src) = icon.get("src").and_then(|s| s.as_str()) else {
+                        continue;
+                    };
+                    if src.ends_with(".svg") {
+                        continue;
+                    }
+                    let size =
+                        announced_size(icon.get("sizes").and_then(|s| s.as_str()).unwrap_or(""));
+                    candidates.push((size, absolute(site, src)));
+                }
+            }
+        }
+        // 2. Emplacements habituels.
+        candidates.push((180, format!("https://{site}/apple-touch-icon.png")));
+        candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+        candidates.dedup_by(|a, b| a.1 == b.1);
+        for (_, url) in candidates {
+            if let Some(img) = image(&url).filter(|i| i.width().min(i.height()) >= 96) {
+                return save(source, "web", &img);
+            }
+        }
+    }
+    // 3. Service d'icônes de sites de Google.
+    let site = websites(source).first()?;
+    let img = image(&format!(
+        "https://www.google.com/s2/favicons?domain={site}&sz=256"
+    ))
+    .filter(|i| i.width() >= SHARP)?;
     save(source, "web", &img)
 }
 
@@ -193,7 +323,7 @@ fn find(source: Source, minecraft_dir: Option<&Path>, entries: &Entries) -> Opti
         #[cfg(not(windows))]
         let _ = entries;
         let exe = candidates.into_iter().find(|p| p.is_file())?;
-        let cache = cache_dir().join(format!("{source:?}-local-v2.png").to_lowercase());
+        let cache = cache_dir().join(format!("{source:?}-local-v3.png").to_lowercase());
         let fresh = |c: &Path| {
             let (Ok(a), Ok(b)) = (c.metadata(), exe.metadata()) else {
                 return false;
@@ -418,5 +548,33 @@ mod tests {
         // Une icône claire n'a pas de plaque.
         let clair = image::RgbaImage::from_pixel(64, 64, image::Rgba([240, 240, 240, 255]));
         assert_eq!(finish(&image::DynamicImage::ImageRgba8(clair)).width(), 64);
+    }
+
+    #[test]
+    fn icones_d_une_page() {
+        let html = r#"<head><link rel="icon" href="/favicon.ico" sizes="32x32">
+            <link rel='apple-touch-icon' href='https://cdn.site/touch.png'>
+            <link rel="icon" type="image/png" sizes="192x192" href="/img/icon-192.png?v=1&amp;x=2">
+            <link rel="mask-icon" href="/m.svg"><link rel="manifest" href="manifest.json"></head>"#;
+        let (icons, manifest) = page_icons("www.site.com", html);
+        assert_eq!(
+            icons[0],
+            (192, "https://www.site.com/img/icon-192.png?v=1&x=2".into())
+        );
+        assert_eq!(icons[1], (180, "https://cdn.site/touch.png".into()));
+        assert_eq!(icons[2], (32, "https://www.site.com/favicon.ico".into()));
+        assert_eq!(icons.len(), 3);
+        assert_eq!(
+            manifest.as_deref(),
+            Some("https://www.site.com/manifest.json")
+        );
+    }
+
+    #[test]
+    fn coins_arrondis_sur_icone_pleine() {
+        let plein = image::RgbaImage::from_pixel(100, 100, image::Rgba([255, 255, 255, 255]));
+        let out = finish(&image::DynamicImage::ImageRgba8(plein)).to_rgba8();
+        assert_eq!(out.get_pixel(0, 0)[3], 0, "coin transparent");
+        assert_eq!(out.get_pixel(50, 50)[3], 255);
     }
 }

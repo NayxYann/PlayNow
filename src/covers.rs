@@ -100,8 +100,11 @@ pub struct GameInfo {
     pub cover_url: Option<String>,
     /// Couleur de l'intégration (fond de la jaquette composée, en dernier recours).
     pub color: [u8; 3],
-    /// Clé SteamGridDB de l'utilisateur (images de la communauté), s'il en a une.
+    /// Clé SteamGridDB de l'utilisateur (images de la communauté), s'il en a une et que
+    /// l'intégration du jeu y a droit.
     pub sgdb_key: Option<String>,
+    /// Jaquette SteamGridDB uniquement (remplacement de toutes les jaquettes).
+    pub sgdb_only: bool,
 }
 
 pub enum CoverJob {
@@ -227,6 +230,7 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
                 .find_map(|c| apply_official(agent, c, game_id, kind, &info.name))
                 .or_else(|| from_sgdb(agent, game_id, kind, info))
         }
+        MediaKind::Cover if info.sgdb_only => from_sgdb(agent, game_id, kind, info),
         MediaKind::Cover => {
             let official = official_covers(agent, info);
             if let Some(p) = official

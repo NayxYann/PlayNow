@@ -133,6 +133,7 @@ pub fn merge(old: &[Game], fresh: Vec<Game>) -> Vec<Game> {
                 g.companions = prev.companions.clone();
                 g.icon = prev.icon.clone();
                 g.icon_custom = prev.icon_custom;
+                g.cover_saved = prev.cover_saved.clone();
             }
             g
         })

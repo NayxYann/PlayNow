@@ -177,6 +177,11 @@ pub struct Settings {
     pub source_order: Vec<Source>,
     /// Clé d'API SteamGridDB (facultative) : jaquettes et icônes de la communauté.
     pub sgdb_key: String,
+    /// Remplacer toutes les jaquettes par la plus populaire de SteamGridDB.
+    pub sgdb_all_covers: bool,
+    /// Intégrations exclues de SteamGridDB (jamais de jaquette SteamGridDB pour leurs jeux).
+    #[serde(deserialize_with = "lenient_sources")]
+    pub sgdb_excluded: Vec<Source>,
     /// Porofessor avec les jeux Riot (Intégrations → Riot Games).
     pub porofessor: PorofessorSettings,
 }
@@ -232,6 +237,8 @@ impl Default for Settings {
             integrations,
             source_order: Vec::new(),
             sgdb_key: String::new(),
+            sgdb_all_covers: false,
+            sgdb_excluded: Vec::new(),
             porofessor: PorofessorSettings::default(),
         }
     }
@@ -281,6 +288,11 @@ impl Settings {
         let to = if to > from { to - 1 } else { to };
         order.insert(to, item);
         self.source_order = order;
+    }
+
+    /// SteamGridDB peut-il fournir des jaquettes aux jeux de cette intégration ?
+    pub fn sgdb_for(&self, source: Source) -> bool {
+        !self.sgdb_key.trim().is_empty() && !self.sgdb_excluded.contains(&source)
     }
 
     pub fn integration(&self, source: Source) -> Integration {

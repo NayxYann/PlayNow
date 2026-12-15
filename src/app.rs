@@ -349,6 +349,10 @@ pub struct PlayNowApp {
     sgdb_rx: Option<Receiver<(String, Result<(), String>)>>,
     /// Une clé validée par l'utilisateur : rechercher à nouveau les images.
     sgdb_refresh: bool,
+    /// Option « toutes les jaquettes depuis SteamGridDB » : remplacements en cours / jeux
+    /// déjà essayés sans résultat.
+    sgdb_pending: HashSet<String>,
+    sgdb_tried: HashSet<String>,
 
     tray: Option<Tray>,
     tray_tx: Sender<TrayCommand>,
@@ -359,6 +363,8 @@ pub struct PlayNowApp {
     /// (Windows refuse sinon qu'une application en arrière-plan passe devant) : à quel moment
     /// la remettre en mode normal.
     unpin_at: Option<Instant>,
+    /// Animation du bouton Actualiser : tourne jusqu'à cet instant (temps egui, secondes).
+    spin_until: f64,
     /// Démarrage caché : eframe affiche la fenêtre de force après sa première image ; on la
     /// recache pendant les premières images.
     hide_on_start: u8,
@@ -397,6 +403,7 @@ impl PlayNowApp {
         listener: Option<std::net::TcpListener>,
     ) -> Self {
         let settings = config::load_settings();
+        crate::taskbar::attach(cc);
         fonts::install(&cc.egui_ctx);
         let dark = theme::resolve_dark(&cc.egui_ctx, settings.theme_mode);
         theme::apply(
@@ -435,11 +442,14 @@ impl PlayNowApp {
             sgdb_status: None,
             sgdb_rx: None,
             sgdb_refresh: false,
+            sgdb_pending: HashSet::new(),
+            sgdb_tried: HashSet::new(),
             tray: None,
             tray_tx,
             tray_rx,
             window_hidden: start_hidden,
             unpin_at: None,
+            spin_until: 0.0,
             hide_on_start: 0,
             window_minimized: false,
             applied_theme: None,
@@ -661,7 +671,11 @@ impl PlayNowApp {
                 let c = game.source.color();
                 [c.r(), c.g(), c.b()]
             },
-            sgdb_key: Some(self.settings.sgdb_key.trim().to_string()).filter(|k| !k.is_empty()),
+            sgdb_key: self
+                .settings
+                .sgdb_for(game.source)
+                .then(|| self.settings.sgdb_key.trim().to_string()),
+            sgdb_only: false,
         }
     }
 
@@ -703,7 +717,13 @@ impl PlayNowApp {
         custom: bool,
     ) {
         let mut old = None;
+        let mut dropped = None;
         if let Some(g) = self.game_mut(id) {
+            // Une jaquette choisie à la main remplace aussi celle mise de côté par
+            // SteamGridDB : c'est elle qui restera.
+            if kind == MediaKind::Cover && custom {
+                dropped = g.cover_saved.take().and_then(|s| s.path);
+            }
             let (slot, flag) = match kind {
                 MediaKind::Cover => (&mut g.cover, &mut g.cover_custom),
                 MediaKind::Icon => (&mut g.icon, &mut g.icon_custom),
@@ -711,15 +731,68 @@ impl PlayNowApp {
             old = std::mem::replace(slot, path);
             *flag = custom;
         }
-        if let Some(old) = old {
-            covers::remove_cached(&old);
-            self.textures.borrow_mut().forget(&old);
+        for p in [old, dropped].into_iter().flatten() {
+            covers::remove_cached(&p);
+            self.textures.borrow_mut().forget(&p);
         }
         config::save_library(&self.games);
     }
 
+    /// Option « toutes les jaquettes depuis SteamGridDB » : demande les jaquettes des jeux
+    /// concernés, et remet en place celles d'avant pour les autres.
+    fn sync_sgdb_all(&mut self) {
+        let on = self.settings.sgdb_all_covers;
+        let mut jobs = Vec::new();
+        let mut forgotten = Vec::new();
+        for g in &mut self.games {
+            let wanted = on && self.settings.sgdb_for(g.source);
+            if wanted {
+                if g.cover_saved.is_none()
+                    && !self.sgdb_pending.contains(&g.id)
+                    && !self.sgdb_tried.contains(&g.id)
+                {
+                    jobs.push(g.id.clone());
+                }
+            } else if let Some(saved) = g.cover_saved.take() {
+                if g.cover != saved.path
+                    && let Some(current) = g.cover.take()
+                {
+                    covers::remove_cached(&current);
+                    forgotten.push(current);
+                }
+                g.cover = saved.path;
+                g.cover_custom = saved.custom;
+            }
+        }
+        for p in forgotten {
+            self.textures.borrow_mut().forget(&p);
+        }
+        config::save_library(&self.games);
+        for id in jobs {
+            let Some(info) = self.game(&id).map(|g| covers::GameInfo {
+                sgdb_only: true,
+                ..self.game_info(g)
+            }) else {
+                continue;
+            };
+            self.sgdb_pending.insert(id.clone());
+            let _ = self.cover_tx.send(CoverJob::Auto {
+                game_id: id,
+                kind: MediaKind::Cover,
+                info,
+            });
+        }
+        // Jeux revenus à « aucune jaquette » : l'automatique habituel reprend.
+        self.queue_auto_covers();
+    }
+
     /// Supprime les jaquettes automatiques et relance la recherche (changement de format…).
     fn refetch_auto_covers(&mut self) {
+        // Jaquettes SteamGridDB : remises comme avant, puis redemandées au nouveau format.
+        let all = std::mem::replace(&mut self.settings.sgdb_all_covers, false);
+        self.sync_sgdb_all();
+        self.settings.sgdb_all_covers = all;
+        self.sgdb_tried.clear();
         let mut forgotten = Vec::new();
         for g in self.games.iter_mut().filter(|g| !g.cover_custom) {
             if let Some(old) = g.cover.take() {
@@ -733,6 +806,7 @@ impl PlayNowApp {
         self.auto_tried.clear();
         config::save_library(&self.games);
         self.queue_auto_covers();
+        self.sync_sgdb_all();
     }
 
     // ------------------------------------------------------------ événements
@@ -753,6 +827,7 @@ impl PlayNowApp {
             self.games = scan::merge(&self.games, fresh);
             config::save_library(&self.games);
             self.queue_auto_covers();
+            self.sync_sgdb_all();
             self.refresh_tray();
         }
 
@@ -954,6 +1029,28 @@ impl PlayNowApp {
                 game_id,
                 kind,
                 path,
+                custom: false,
+            } if kind == MediaKind::Cover && self.sgdb_pending.remove(&game_id) => {
+                self.auto_pending.remove(&media_key(&game_id, kind));
+                // Jaquette SteamGridDB : l'ancienne est mise de côté (et non supprimée).
+                let wanted = self.settings.sgdb_all_covers;
+                match self.game_mut(&game_id) {
+                    Some(g) if wanted && g.cover_saved.is_none() => {
+                        let old = g.cover.replace(path);
+                        g.cover_saved = Some(model::SavedCover {
+                            path: old,
+                            custom: g.cover_custom,
+                        });
+                        g.cover_custom = false;
+                        config::save_library(&self.games);
+                    }
+                    _ => covers::remove_cached(&path),
+                }
+            }
+            CoverResult::Applied {
+                game_id,
+                kind,
+                path,
                 custom,
             } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
@@ -1003,6 +1100,11 @@ impl PlayNowApp {
             }
             CoverResult::NotFound { game_id, kind } => {
                 self.auto_pending.remove(&media_key(&game_id, kind));
+                if kind == MediaKind::Cover && self.sgdb_pending.remove(&game_id) {
+                    // Pas de jaquette SteamGridDB : le jeu garde la sienne.
+                    self.sgdb_tried.insert(game_id);
+                    return;
+                }
                 if let Some(ed) = self.media.as_mut().filter(|e| e.game_id == game_id) {
                     ed.busy[slot(kind)] = false;
                     ed.error[slot(kind)] = Some("Aucune image officielle trouvée.".into());
@@ -1178,6 +1280,13 @@ impl PlayNowApp {
                 self.tray = None;
             }
         }
+        if old.sgdb_all_covers != new.sgdb_all_covers
+            || old.sgdb_excluded != new.sgdb_excluded
+            || old.sgdb_key.trim() != new.sgdb_key.trim()
+        {
+            self.sgdb_tried.clear();
+            self.sync_sgdb_all();
+        }
         if old.cover_format != new.cover_format {
             self.refetch_auto_covers();
         } else if !old.auto_covers && new.auto_covers {
@@ -1335,17 +1444,43 @@ impl PlayNowApp {
                     self.view = View::Library;
                 }
                 ui.add_space(12.0);
-                if self.scan_rx.is_some() {
-                    ui.add_sized([BAR_H, BAR_H], egui::Spinner::new().size(16.0));
-                } else if icon_button_sized(
-                    ui,
+                // Bouton Actualiser : l'icône tourne pendant la relecture des launchers (au
+                // moins un tour, même si elle est très rapide).
+                let now = ui.input(|i| i.time);
+                // Un tour = 0,8 s ; on ajoute des tours entiers pour que l'icône ne saute pas.
+                if self.scan_rx.is_some() && self.spin_until < now + 0.2 {
+                    self.spin_until = self.spin_until.max(now) + 0.8;
+                }
+                let spinning = now < self.spin_until;
+                let (rect, resp) = ui.allocate_exact_size(vec2(BAR_H, BAR_H), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(p().radius.min(8)),
+                        p().button,
+                    );
+                }
+                let angle = if spinning {
+                    ui.ctx().request_repaint();
+                    ((self.spin_until - now) * -std::f64::consts::TAU * 1.25) as f32
+                } else {
+                    0.0
+                };
+                paint_icon_rotated(
+                    ui.painter(),
+                    rect.center(),
                     icons::REFRESH,
-                    false,
-                    "Actualiser : relire les launchers (jeux installés ou désinstallés) — F5",
-                    vec2(BAR_H, BAR_H),
-                )
-                .clicked()
-                {
+                    16.0,
+                    if spinning { p().accent } else { p().text },
+                    angle,
+                );
+                let resp = resp
+                    .on_hover_text(
+                        "Actualiser : relire les launchers (jeux installés ou désinstallés) — F5",
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() && self.scan_rx.is_none() {
+                    self.spin_until = now + 0.8;
                     self.start_scan();
                 }
 
@@ -2442,7 +2577,11 @@ impl PlayNowApp {
                         error: None,
                         opened_frame: ctx.cumulative_frame_nr(),
                     });
-                    let info = self.game(&id).map(|g| self.game_info(g));
+                    let key = self.settings.sgdb_key.trim().to_string();
+                    let info = self.game(&id).map(|g| covers::GameInfo {
+                        sgdb_key: Some(key.clone()),
+                        ..self.game_info(g)
+                    });
                     if let Some(info) = info {
                         let _ = self.cover_tx.send(CoverJob::Gallery {
                             game_id: id.clone(),
@@ -2874,6 +3013,39 @@ impl PlayNowApp {
                         }
                     };
                     ui.label(RichText::new(text).size(12.5).color(color));
+                    ui.add_space(8.0);
+                    let has_key = !s.sgdb_key.trim().is_empty();
+                    ui.add_enabled_ui(has_key, |ui| {
+                        ui.checkbox(
+                            &mut s.sgdb_all_covers,
+                            "Remplacer toutes les jaquettes par celles de SteamGridDB",
+                        );
+                        hint(
+                            ui,
+                            "La jaquette la plus populaire de chaque jeu, y compris à la place des \
+                             jaquettes officielles ou choisies à la main. Décocher remet les \
+                             jaquettes d'avant.",
+                        );
+                        ui.add_space(6.0);
+                        ui.label("Intégrations qui reçoivent des jaquettes SteamGridDB :");
+                        ui.horizontal_wrapped(|ui| {
+                            for source in Source::ALL.into_iter().filter(|x| x.available()) {
+                                let mut on = !s.sgdb_excluded.contains(&source);
+                                if ui.checkbox(&mut on, source.label()).changed() {
+                                    if on {
+                                        s.sgdb_excluded.retain(|x| *x != source);
+                                    } else {
+                                        s.sgdb_excluded.push(source);
+                                    }
+                                }
+                            }
+                        });
+                        hint(
+                            ui,
+                            "Vaut aussi pour les jeux sans jaquette officielle. Le bouton \
+                             SteamGridDB de « Jaquette et icône » reste disponible pour tous.",
+                        );
+                    });
                 });
             }
             SettingsPage::Covers => {
@@ -3975,6 +4147,13 @@ impl eframe::App for PlayNowApp {
         let (bg, fg) = icon_colors(&self.settings);
         if self.applied_icon != Some(bg) {
             self.applied_icon = Some(bg);
+            // Grande icône de la barre des tâches (Windows) : egui ne change que la petite.
+            crate::taskbar::set(
+                &crate::icon::rgba(64, bg, fg),
+                64,
+                &crate::icon::rgba(32, bg, fg),
+                32,
+            );
             let size = 64;
             ctx.send_viewport_cmd(ViewportCommand::Icon(Some(Arc::new(egui::IconData {
                 rgba: crate::icon::rgba(size, bg, fg),
@@ -4679,6 +4858,32 @@ fn drag_source<Payload: std::any::Any + Send + Sync, R>(
             .on_hover_cursor(egui::CursorIcon::Grab);
         egui::InnerResponse::new(inner.inner, drag | inner.response)
     }
+}
+
+/// Comme `paint_icon`, tournée de `angle` radians autour de son centre.
+fn paint_icon_rotated(
+    painter: &egui::Painter,
+    center: Pos2,
+    icon: &str,
+    size: f32,
+    color: Color32,
+    angle: f32,
+) {
+    if angle == 0.0 {
+        return paint_icon(painter, center, icon, size, color);
+    }
+    let galley = painter.layout_no_wrap(icon.to_string(), FontId::proportional(size), color);
+    let bounds = galley.mesh_bounds;
+    let offset = if bounds.is_finite() && bounds.is_positive() {
+        bounds.center().to_vec2()
+    } else {
+        galley.size() / 2.0
+    };
+    // Le texte tourne autour de son coin haut gauche : on place ce coin pour que le centre
+    // du dessin reste en place.
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let pos = center - rot * offset;
+    painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
 /// Bouton plein (fond de bouton) avec une seule icône, centrée sur son dessin.
