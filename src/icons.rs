@@ -44,3 +44,4 @@ pub const PLUS: &str = "\u{E13D}"; // plus
 pub const GLOBE: &str = "\u{E0E8}"; // globe
 pub const MAXIMIZE: &str = "\u{E113}"; // maximize-2
 pub const CLIPBOARD: &str = "\u{E3E8}"; // clipboard-paste
+pub const GRIP: &str = "\u{E0EB}"; // grip-vertical

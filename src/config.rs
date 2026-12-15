@@ -165,6 +165,11 @@ pub struct Settings {
 
     // --- Intégrations
     pub integrations: BTreeMap<Source, Integration>,
+    /// Ordre des intégrations (onglet Intégrations, glisser-déposer) : c'est aussi l'ordre des
+    /// sources dans la bibliothèque. Les sources absentes viennent ensuite, dans l'ordre par
+    /// défaut.
+    #[serde(deserialize_with = "lenient_sources")]
+    pub source_order: Vec<Source>,
     /// Porofessor avec les jeux Riot (Intégrations → Riot Games).
     pub porofessor: PorofessorSettings,
 }
@@ -217,15 +222,52 @@ impl Default for Settings {
             card_width: 160.0,
             auto_covers: true,
             integrations,
+            source_order: Vec::new(),
             porofessor: PorofessorSettings::default(),
         }
     }
+}
+
+/// Une source inconnue (intégration retirée depuis) est ignorée au lieu d'empêcher la lecture
+/// des réglages.
+fn lenient_sources<'de, D>(d: D) -> Result<Vec<Source>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<serde_json::Value>::deserialize(d).unwrap_or_default();
+    Ok(v.into_iter()
+        .filter_map(|x| serde_json::from_value(x).ok())
+        .collect())
 }
 
 impl Settings {
     pub fn custom_color32(&self) -> eframe::egui::Color32 {
         let [r, g, b] = self.custom_color;
         eframe::egui::Color32::from_rgb(r, g, b)
+    }
+
+    /// Toutes les sources, dans l'ordre choisi par l'utilisateur.
+    pub fn sources(&self) -> Vec<Source> {
+        let mut out: Vec<Source> = Vec::new();
+        for s in self.source_order.iter().chain(Source::ALL.iter()) {
+            if !out.contains(s) {
+                out.push(*s);
+            }
+        }
+        out
+    }
+
+    /// Déplace la source n° `from` (dans `sources()`) à la place n° `to` (avant l'élément qui
+    /// s'y trouve ; `to` peut valoir la longueur, pour la mettre à la fin).
+    pub fn move_source(&mut self, from: usize, to: usize) {
+        let mut order = self.sources();
+        if from >= order.len() || to > order.len() || to == from || to == from + 1 {
+            return;
+        }
+        let item = order.remove(from);
+        let to = if to > from { to - 1 } else { to };
+        order.insert(to, item);
+        self.source_order = order;
     }
 
     pub fn integration(&self, source: Source) -> Integration {
@@ -339,4 +381,29 @@ pub fn load_library() -> Vec<Game> {
 
 pub fn save_library(games: &[Game]) {
     write_json("library.json", &games);
+}
+
+#[cfg(test)]
+mod tests_ordre {
+    use super::*;
+
+    #[test]
+    fn ordre_des_sources() {
+        let mut s = Settings::default();
+        assert_eq!(s.sources(), Source::ALL.to_vec());
+        let last = Source::ALL.len();
+        s.move_source(0, last);
+        assert_eq!(s.sources()[last - 1], Source::ALL[0]);
+        assert_eq!(s.sources()[0], Source::ALL[1]);
+        s.move_source(last - 1, 0);
+        assert_eq!(s.sources(), Source::ALL.to_vec());
+        s.move_source(2, 0);
+        assert_eq!(s.sources()[0], Source::ALL[2]);
+        assert_eq!(s.sources().len(), last);
+
+        let json = r#"{"source_order":["Inconnu","Riot"]}"#;
+        let s: Settings = serde_json::from_str(json).expect("réglages lisibles");
+        assert_eq!(s.sources()[0], Source::Riot);
+        assert_eq!(s.sources().len(), last);
+    }
 }

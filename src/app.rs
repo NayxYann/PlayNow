@@ -218,6 +218,9 @@ pub struct PlayNowApp {
     /// (Windows refuse sinon qu'une application en arrière-plan passe devant) : à quel moment
     /// la remettre en mode normal.
     unpin_at: Option<Instant>,
+    /// Démarrage caché : eframe affiche la fenêtre de force après sa première image ; on la
+    /// recache pendant les premières images.
+    hide_on_start: u8,
     /// Thème appliqué (couleur, sombre ?), pour suivre le thème du système.
     applied_theme: Option<(ThemeColor, bool, Color32)>,
     /// Couleur de l'icône appliquée à la fenêtre et à la zone de notification.
@@ -284,6 +287,7 @@ impl PlayNowApp {
             tray_rx,
             window_hidden: start_hidden,
             unpin_at: None,
+            hide_on_start: 0,
             window_minimized: false,
             applied_theme: None,
             applied_icon: None,
@@ -317,6 +321,11 @@ impl PlayNowApp {
         // Pas d'icône dans la zone de notification : on ne reste jamais invisible.
         if start_hidden && app.tray.is_none() {
             app.show_window();
+        } else if start_hidden {
+            // eframe montre la fenêtre de force après sa première image : réduite d'abord,
+            // elle n'apparaît pas à l'écran avant d'être recachée.
+            app.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            app.hide_on_start = 4;
         }
         // Le chemin de l'exécutable a pu changer (mise à jour, déplacement).
         if app.settings.autostart {
@@ -1159,7 +1168,12 @@ impl PlayNowApp {
                 }
                 ui.add_space(14.0);
                 side_title(ui, "LAUNCHERS");
-                for s in Source::ALL.into_iter().filter(|s| s.available()) {
+                for s in self
+                    .settings
+                    .sources()
+                    .into_iter()
+                    .filter(|s| s.available())
+                {
                     let color = if self.settings.integration(s).enabled {
                         s.color()
                     } else {
@@ -1208,7 +1222,7 @@ impl PlayNowApp {
         }
         ui.add_space(14.0);
         side_title(ui, "SOURCES");
-        for s in Source::ALL {
+        for s in self.settings.sources() {
             let n = self.games.iter().filter(|g| g.source == s).count();
             if n == 0 {
                 continue;
@@ -1385,7 +1399,7 @@ impl PlayNowApp {
                 match self.filter {
                     // Vue « Tous » sans recherche : rangée par source.
                     Filter::All if self.search.trim().is_empty() => {
-                        for s in Source::ALL {
+                        for s in self.settings.sources() {
                             let list = self.visible(Filter::Source(s));
                             if list.is_empty() {
                                 continue;
@@ -2628,46 +2642,107 @@ impl PlayNowApp {
         ui.label(
             RichText::new(
                 "Toutes les intégrations sont incluses et activées par défaut. \
-                 Désactive celles dont tu ne te sers pas : leurs jeux disparaissent de la bibliothèque.",
+                 Désactive celles dont tu ne te sers pas : leurs jeux disparaissent de la bibliothèque. \
+                 Glisse une carte vers le haut ou le bas pour changer l'ordre des sources dans la \
+                 bibliothèque.",
             )
             .color(p().muted),
         );
         ui.add_space(12.0);
         let mut open = None;
-        for source in Source::ALL.into_iter().filter(|s| s.available()) {
+        // Ordre affiché = ordre de la bibliothèque ; on le change en glissant les cartes.
+        let order = self.settings.sources();
+        let mut moved: Option<(usize, usize)> = None;
+        // Largeur fixée ici : la carte glissée est redessinée dans un calque à part, où la
+        // largeur disponible n'est pas la même.
+        let card_w = ui.available_width().min(720.0);
+        for (index, source) in order.iter().copied().enumerate() {
+            if !source.available() {
+                continue;
+            }
             let count = self.games.iter().filter(|g| g.source == source).count();
             let integ = self.settings.integration_mut(source);
-            egui::Frame::new()
-                .fill(p().section)
-                .corner_radius(CornerRadius::same(p().radius.saturating_add(2)))
-                .inner_margin(egui::Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(720.0));
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(10.0, 36.0), Sense::hover());
-                        ui.painter().circle_filled(r.center(), 5.0, source.color());
-                        ui.vertical(|ui| {
-                            ui.label(fonts_label(source.label()));
-                            let status = if !integ.enabled {
-                                "Désactivée".to_string()
-                            } else if count == 0 {
-                                "Aucun jeu trouvé".to_string()
-                            } else {
-                                format!("{count} jeu(x)")
-                            };
-                            ui.label(RichText::new(status).size(12.0).color(p().muted));
+            let card = drag_source(
+                ui,
+                ui.scope_id().with(("integration", source)),
+                index,
+                140.0,
+                |ui| {
+                    egui::Frame::new()
+                        .fill(p().section)
+                        .corner_radius(CornerRadius::same(p().radius.saturating_add(2)))
+                        .inner_margin(egui::Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w);
+                            ui.horizontal(|ui| {
+                                // Poignée : indique qu'on peut glisser la carte.
+                                let (g, _) =
+                                    ui.allocate_exact_size(vec2(14.0, 36.0), Sense::hover());
+                                paint_icon(ui.painter(), g.center(), icons::GRIP, 16.0, p().muted);
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(10.0, 36.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 5.0, source.color());
+                                ui.vertical(|ui| {
+                                    ui.label(fonts_label(source.label()));
+                                    let status = if !integ.enabled {
+                                        "Désactivée".to_string()
+                                    } else if count == 0 {
+                                        "Aucun jeu trouvé".to_string()
+                                    } else {
+                                        format!("{count} jeu(x)")
+                                    };
+                                    ui.label(RichText::new(status).size(12.0).color(p().muted));
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        toggle(ui, &mut integ.enabled);
+                                        if icon_button(
+                                            ui,
+                                            icons::SLIDERS,
+                                            false,
+                                            "Réglages de l'intégration",
+                                        )
+                                        .clicked()
+                                        {
+                                            open = Some(source);
+                                        }
+                                    },
+                                );
+                            });
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            toggle(ui, &mut integ.enabled);
-                            if icon_button(ui, icons::SLIDERS, false, "Réglages de l'intégration")
-                                .clicked()
-                            {
-                                open = Some(source);
-                            }
-                        });
-                    });
-                });
+                },
+            )
+            .response;
+            // Dépôt : au-dessus ou en dessous de la carte survolée, selon la moitié.
+            let zone = card.rect.expand2(vec2(0.0, 4.0));
+            let pointer = ui.input(|i| i.pointer.interact_pos());
+            if let Some(pos) = pointer.filter(|p| zone.contains(*p))
+                && let Some(dragged) = egui::DragAndDrop::payload::<usize>(ui.ctx())
+            {
+                let above = pos.y < card.rect.center().y;
+                if *dragged != index {
+                    let y = if above {
+                        card.rect.top() - 4.0
+                    } else {
+                        card.rect.bottom() + 4.0
+                    };
+                    ui.painter()
+                        .hline(card.rect.x_range(), y, Stroke::new(3.0, p().accent));
+                }
+                if ui.input(|i| i.pointer.any_released())
+                    && let Some(dragged) = egui::DragAndDrop::take_payload::<usize>(ui.ctx())
+                {
+                    moved = Some((*dragged, if above { index } else { index + 1 }));
+                }
+            }
             ui.add_space(8.0);
+        }
+        if let Some((from, to)) = moved {
+            self.settings.move_source(from, to);
+        }
+        if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if let Some(s) = open {
             self.view = View::Integrations(Some(s));
@@ -2851,6 +2926,15 @@ impl eframe::App for PlayNowApp {
     /// et de la zone de notification sont traités même sans affichage.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.window_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.hide_on_start > 0 {
+            if self.window_hidden {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                ctx.request_repaint();
+                self.hide_on_start -= 1;
+            } else {
+                self.hide_on_start = 0;
+            }
+        }
         self.poll_background();
         if let Some(at) = self.unpin_at {
             if Instant::now() >= at {
@@ -3469,6 +3553,42 @@ fn paint_icon(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, colo
         galley.size() / 2.0
     };
     painter.galley((center - offset).round(), galley, color);
+}
+
+/// Élément qu'on peut glisser (comme `Ui::dnd_drag_source`), mais qui suit la souris là où
+/// on l'a attrapé au lieu de se centrer dessus. Les `controls` derniers pixels à droite ne
+/// servent pas à glisser : les boutons qui s'y trouvent restent cliquables.
+fn drag_source<Payload: std::any::Any + Send + Sync, R>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    payload: Payload,
+    controls: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    if ui.ctx().is_being_dragged(id) {
+        egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        let layer = egui::LayerId::new(egui::Order::Tooltip, id);
+        let inner = ui.scope_builder(egui::UiBuilder::new().layer_id(layer), add_contents);
+        let (pos, origin) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
+        if let (Some(pos), Some(origin)) = (pos, origin) {
+            ui.ctx().transform_layer_shapes(
+                layer,
+                egui::emath::TSTransform::from_translation(pos - origin),
+            );
+        }
+        inner
+    } else {
+        let inner = ui.scope(add_contents);
+        let rect = inner.response.rect;
+        let handle = Rect::from_min_max(
+            rect.min,
+            Pos2::new((rect.right() - controls).max(rect.left()), rect.bottom()),
+        );
+        let drag = ui
+            .interact(handle, id, Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        egui::InnerResponse::new(inner.inner, drag | inner.response)
+    }
 }
 
 /// Bouton plein (fond de bouton) avec une seule icône, centrée sur son dessin.

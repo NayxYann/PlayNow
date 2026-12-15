@@ -1,10 +1,26 @@
+## PlayNow 1.1
+
+### Nouveautés
+
+- **Ordre des intégrations** : dans l'onglet Intégrations, glisse une carte vers le haut ou le bas pour changer l'ordre des sources ; la bibliothèque (barre latérale et rangement des jeux) suit cet ordre.
+- **Démarrer caché dans la zone de notification** fonctionne enfin : au démarrage de la session, PlayNow reste dans la zone de notification au lieu d'ouvrir sa fenêtre (la fenêtre était réaffichée de force après sa première image).
+
+### Téléchargement
+
+- **Windows (installeur)** : `PlayNow-Setup-1.1.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante ; tes jeux et réglages sont conservés.
+- **Windows (portable)** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe`.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.0
 
 Première version officielle de PlayNow : un lanceur de jeux simple pour Windows et Linux, inspiré de Playnite.
 
 ### Téléchargement
 
-- **Windows (installeur)** : `PlayNow-Setup-1.0.0.exe` → double-clic, puis Suivant. Pas besoin de droits administrateur ; raccourci dans le menu Démarrer (et sur le bureau si on le coche), désinstallation depuis Paramètres → Applications.
+- **Windows (installeur)** : `PlayNow-Setup-1.1.0.exe` → double-clic, puis Suivant. Pas besoin de droits administrateur ; raccourci dans le menu Démarrer (et sur le bureau si on le coche), désinstallation depuis Paramètres → Applications.
 - **Windows (portable)** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe`.
 - **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
 - **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
