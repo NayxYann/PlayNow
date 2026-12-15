@@ -8,6 +8,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; Version numérique du fichier (sans « -beta.1 ») : Windows n'accepte que des chiffres.
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #ifndef SourceExe
   #define SourceExe "..\..\target\release\playnow.exe"
 #endif
@@ -24,7 +28,7 @@ AppPublisher=NayxYann
 AppPublisherURL=https://github.com/NayxYann/PlayNow
 AppSupportURL=https://github.com/NayxYann/PlayNow/issues
 AppUpdatesURL=https://github.com/NayxYann/PlayNow/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 VersionInfoDescription=Installeur de PlayNow
 DefaultDirName={autopf}\PlayNow
 DefaultGroupName=PlayNow

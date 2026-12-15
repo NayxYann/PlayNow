@@ -35,6 +35,13 @@ mod epic;
 mod gog;
 mod heroic;
 pub mod multimc;
+mod owned;
+pub use owned::OwnedOptions;
+
+/// Jeux possédés mais pas installés des intégrations demandées (voir `owned`).
+pub fn scan_owned(opts: &OwnedOptions, installed: &[Game]) -> Vec<Game> {
+    owned::scan(opts, installed)
+}
 // Riot n'existe que sous Windows ; compilé partout pour ses tests.
 #[cfg(not(windows))]
 mod lutris;

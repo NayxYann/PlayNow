@@ -238,6 +238,7 @@ fn scan_manifests(dir: &std::path::Path) -> Vec<Game> {
             // Identifiant catalogue : remplacé par l'adresse de la jaquette dans `scan`.
             cover_url: m.catalog_item_id.clone(),
             cover_saved: None,
+            installed: true,
         });
     }
     games

@@ -631,6 +631,7 @@ mod tests {
             cover_source: None,
             cover_url: None,
             cover_saved: None,
+            installed: true,
         }
     }
 

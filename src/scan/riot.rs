@@ -8,7 +8,7 @@
 use crate::model::{Game, LaunchMethod, Source};
 use std::path::{Path, PathBuf};
 
-fn riot_data_dir() -> PathBuf {
+pub(super) fn riot_data_dir() -> PathBuf {
     let program_data = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
     PathBuf::from(program_data).join("Riot Games")
 }
@@ -44,7 +44,7 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
 }
 
 /// Chemin de RiotClientServices.exe (RiotClientInstalls.json, sinon emplacement par défaut).
-fn client_services(data: &Path) -> PathBuf {
+pub(super) fn client_services(data: &Path) -> PathBuf {
     if let Ok(text) = std::fs::read_to_string(data.join("RiotClientInstalls.json"))
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
     {
@@ -126,6 +126,7 @@ fn scan_in(data: &Path) -> Vec<Game> {
             cover_source: None,
             cover_url: None,
             cover_saved: None,
+            installed: true,
         });
     }
     games

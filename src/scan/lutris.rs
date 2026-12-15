@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
-struct Entry {
-    id: i64,
+pub(super) struct Entry {
+    pub(super) id: i64,
     #[serde(default)]
-    slug: String,
-    name: String,
-    runner: Option<String>,
+    pub(super) slug: String,
+    pub(super) name: String,
+    pub(super) runner: Option<String>,
     directory: Option<String>,
 }
 
@@ -44,8 +44,12 @@ fn lutris_file(dirs_rel: &[&str], name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn scan() -> Vec<Game> {
-    let args = ["--list-games", "--installed", "--json"];
+/// Jeux listés par Lutris (`installed` : seulement ceux qui sont installés).
+fn list(installed: bool) -> Vec<Entry> {
+    let mut args = vec!["--list-games", "--json"];
+    if installed {
+        args.push("--installed");
+    }
     let output = run("lutris", &args).or_else(|| {
         let mut flat = vec!["run", "net.lutris.Lutris"];
         flat.extend_from_slice(&args);
@@ -54,14 +58,20 @@ pub fn scan() -> Vec<Game> {
     let Some(text) = output else {
         return Vec::new();
     };
-
     // Lutris peut écrire des lignes de journal avant le JSON.
     let Some(start) = text.find('[') else {
         return Vec::new();
     };
-    let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&text[start..]) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Vec<Entry>>(&text[start..]).unwrap_or_default()
+}
+
+/// Toute la bibliothèque de Lutris, jeux non installés compris.
+pub(super) fn all_games() -> Vec<Entry> {
+    list(false)
+}
+
+pub fn scan() -> Vec<Game> {
+    let entries = list(true);
 
     entries
         .into_iter()
@@ -86,6 +96,7 @@ pub fn scan() -> Vec<Game> {
             cover_source: lutris_file(&COVER_DIRS, &format!("{}.jpg", e.slug)),
             cover_url: None,
             cover_saved: None,
+            installed: true,
         })
         .collect()
 }

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Numéro de version, sans le « v » (ex. 1.0.0)"
+        description: "Numéro de version, sans le « v » (ex. 1.0.0, ou 2.0.0-beta.1 pour une pré-version)"
         required: true
       replace:
         description: "Remplacer la release (et le tag) si cette version existe déjà"
@@ -62,7 +62,8 @@ jobs:
             choco install innosetup --no-progress -y
           }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $iscc /Qp "/DAppVersion=${{ inputs.version }}" "/DSourceExe=$PWD\target\release\playnow.exe" "/DOutputDir=$PWD\dist" packaging\windows\playnow.iss
+          $fileVersion = "${{ inputs.version }}".Split('-')[0]
+          & $iscc /Qp "/DAppVersion=${{ inputs.version }}" "/DFileVersion=$fileVersion" "/DSourceExe=$PWD\target\release\playnow.exe" "/DOutputDir=$PWD\dist" packaging\windows\playnow.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist
 
@@ -106,5 +107,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: PlayNow v${{ inputs.version }}
           body_path: RELEASE_NOTES.md
-          make_latest: true
+          # Une version avec un suffixe (2.0.0-beta.1) est une pré-version : pas la « dernière ».
+          prerelease: ${{ contains(inputs.version, '-') }}
+          make_latest: ${{ !contains(inputs.version, '-') }}
           files: dist/*

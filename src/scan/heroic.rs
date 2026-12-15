@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-fn config_roots() -> Vec<PathBuf> {
+pub(super) fn config_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(cfg) = dirs::config_dir() {
         roots.push(cfg.join("heroic"));
@@ -40,6 +40,7 @@ fn make_game(app: &str, runner: &str, title: String, install: Option<PathBuf>) -
         cover_source: None,
         cover_url: None,
         cover_saved: None,
+        installed: true,
     }
 }
 

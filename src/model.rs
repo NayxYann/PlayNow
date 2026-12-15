@@ -45,6 +45,20 @@ impl Source {
         Source::Manual,
     ];
 
+    /// Intégrations capables de lister aussi les jeux possédés mais pas installés.
+    pub fn supports_owned(self) -> bool {
+        matches!(
+            self,
+            Source::Steam
+                | Source::Epic
+                | Source::Gog
+                | Source::Riot
+                | Source::Itch
+                | Source::Heroic
+                | Source::Lutris
+        )
+    }
+
     /// Launchers gérés sur ce système d'exploitation.
     pub fn available(self) -> bool {
         match self {
@@ -255,6 +269,10 @@ pub struct Game {
     /// remise en place quand l'option est désactivée.
     #[serde(default)]
     pub cover_saved: Option<SavedCover>,
+    /// Faux pour un jeu possédé mais pas installé (jeux « possédés » des intégrations) :
+    /// `launch` ouvre alors le launcher pour l'installer.
+    #[serde(default = "yes")]
+    pub installed: bool,
 }
 
 /// Jaquette mise de côté : son fichier et si elle avait été choisie à la main.
@@ -300,6 +318,7 @@ impl Game {
             cover_source: None,
             cover_url: None,
             cover_saved: None,
+            installed: true,
         }
     }
 

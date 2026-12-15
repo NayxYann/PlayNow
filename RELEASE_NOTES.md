@@ -1,3 +1,27 @@
+## PlayNow 2.0 bêta 1
+
+Pré-version pour tester les **jeux possédés non installés**. Elle n'est pas proposée comme mise à jour normale.
+
+### Jeux possédés non installés
+
+- Nouvelle option dans chaque intégration compatible : **« Afficher aussi les jeux possédés mais pas installés »** (désactivée par défaut).
+- Sources, toutes officielles ou locales, sans se connecter à la place d'un launcher :
+  - **Steam** : API Web de Steam avec ta clé (gratuite, bouton « Créer ma clé »), pour le compte connecté à Steam sur l'ordinateur ;
+  - **GOG** : base locale de GOG Galaxy ;
+  - **Epic** : catalogue en cache du launcher Epic ;
+  - **itch.io** : application itch, ou clé d'API itch.io ;
+  - **Heroic** : bibliothèques Epic, GOG et Amazon en cache ;
+  - **Lutris** : bibliothèque Lutris ;
+  - **Riot** : les jeux Riot, avec le client Riot.
+- EA, Ubisoft, Battle.net et Xbox restent limités aux jeux installés : pas de voie officielle pour lister les jeux possédés.
+- Les jeux non installés sont **grisés** avec une pastille. Un clic (ou « Installer avec… » au clic droit) ouvre le launcher pour les installer ; ils deviennent jouables au prochain « Actualiser ».
+- Bouton **Installés / Tous** dans la barre du haut pour cacher les jeux non installés.
+- Pas de doublon : un jeu déjà installé (même sous une autre source) n'apparaît pas en non installé.
+
+### Divers
+
+- La barre de recherche s'adapte à la largeur de la fenêtre.
+
 ## PlayNow 1.3.5
 
 ### Masquer des jeux

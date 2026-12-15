@@ -593,7 +593,7 @@ impl PlayNowApp {
         let mut list: Vec<&Game> = self
             .games
             .iter()
-            .filter(|g| g.last_played.is_some() && !self.is_hidden(&g.id))
+            .filter(|g| g.last_played.is_some() && g.installed && !self.is_hidden(&g.id))
             .collect();
         list.sort_by_key(|g| std::cmp::Reverse(g.last_played));
         list.iter()
@@ -647,9 +647,26 @@ impl PlayNowApp {
             .into_iter()
             .filter(|s| self.settings.integration(*s).enabled)
             .collect();
+        let owned = scan::OwnedOptions {
+            sources: enabled
+                .iter()
+                .copied()
+                .filter(|s| {
+                    s.available() && s.supports_owned() && self.settings.integration(*s).show_owned
+                })
+                .collect(),
+            steam_key: self.settings.steam_api_key.clone(),
+            itch_key: self.settings.itch_api_key.clone(),
+        };
         let mc = self.minecraft_dir();
         std::thread::spawn(move || {
-            let _ = tx.send(scan::scan_all(|s| enabled.contains(&s), mc));
+            let mut games = scan::scan_all(|s| enabled.contains(&s), mc);
+            if !owned.sources.is_empty() {
+                let more = scan::scan_owned(&owned, &games);
+                games.extend(more);
+                games.sort_by_key(|g| g.name.to_lowercase());
+            }
+            let _ = tx.send(games);
             ctx.request_repaint();
         });
         self.scan_rx = Some(rx);
@@ -1161,6 +1178,25 @@ impl PlayNowApp {
                     }
                     return;
                 }
+                if let Some(g) = self.game(&id).filter(|g| !g.installed) {
+                    // Jeu possédé mais pas installé : on ouvre son launcher pour l'installer.
+                    let name = g.name.clone();
+                    let source = g.source.label();
+                    match open_install(&g.launch) {
+                        Ok(()) => self.notify(
+                            NoticeKind::Info,
+                            format!(
+                                "Installation de {name} : suis les étapes dans {source}. Le jeu \
+                                 deviendra jouable ici au prochain « Actualiser »."
+                            ),
+                        ),
+                        Err(e) => self.notify(
+                            NoticeKind::Error,
+                            format!("Impossible d'ouvrir {source} pour installer {name} : {e}"),
+                        ),
+                    }
+                    return;
+                }
                 let Some(game) = self.game_mut(&id) else {
                     return;
                 };
@@ -1319,13 +1355,26 @@ impl PlayNowApp {
         if old.hidden_games != new.hidden_games {
             self.refresh_tray();
         }
-        let enabled = |s: &Settings| Source::ALL.map(|src| s.integration(src).enabled);
-        if enabled(&old) != enabled(&new) {
+        let enabled = |s: &Settings| {
+            Source::ALL.map(|src| (s.integration(src).enabled, s.integration(src).show_owned))
+        };
+        let keys = |s: &Settings| {
+            (
+                s.steam_api_key.trim().to_string(),
+                s.itch_api_key.trim().to_string(),
+            )
+        };
+        if enabled(&old) != enabled(&new) || keys(&old) != keys(&new) {
             self.start_scan();
         }
 
         config::save_settings(&self.settings);
         self.saved_settings = self.settings.clone();
+    }
+
+    /// Jeu compté et affiché dans la bibliothèque (ni masqué, ni non installé filtré).
+    fn listed(&self, g: &Game) -> bool {
+        !self.is_hidden(&g.id) && (g.installed || self.settings.show_uninstalled)
     }
 
     fn is_hidden(&self, id: &str) -> bool {
@@ -1348,6 +1397,9 @@ impl PlayNowApp {
                 g.source != Source::Manual || self.settings.integration(Source::Manual).enabled
             })
             .filter(|(_, g)| (filter == Filter::Hidden) == self.is_hidden(&g.id))
+            .filter(|(_, g)| {
+                filter == Filter::Hidden || g.installed || self.settings.show_uninstalled
+            })
             .filter(|(_, g)| match filter {
                 Filter::All | Filter::Hidden => true,
                 Filter::Recent => g.last_played.is_some(),
@@ -1366,6 +1418,8 @@ impl PlayNowApp {
             Sort::LastPlayed => idx.sort_by_key(|&i| std::cmp::Reverse(self.games[i].last_played)),
             Sort::Playtime => idx.sort_by_key(|&i| std::cmp::Reverse(self.games[i].playtime_secs)),
         }
+        // Jeux installés d'abord (tri stable : l'ordre choisi est gardé dans chaque groupe).
+        idx.sort_by_key(|&i| !self.games[i].installed);
         if filter == Filter::Recent {
             idx.truncate(24);
         }
@@ -1406,12 +1460,21 @@ impl PlayNowApp {
             }
             ui.add_space(18.0);
             let search_id = ui.scope_id().with("recherche-jeux");
+            // Place laissée aux boutons de droite (navigation, actualiser, affichage, tri).
+            let mut reserved = 450.0;
+            if self.view == View::Library {
+                reserved += 330.0;
+                if self.games.iter().any(|g| !g.installed) {
+                    reserved += 40.0;
+                }
+            }
+            let search_w = (ui.available_width() - reserved).clamp(150.0, 280.0);
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .id(search_id)
                     .hint_text(format!("{}   Rechercher un jeu…", icons::SEARCH))
-                    .desired_width(280.0)
-                    .min_size(vec2(280.0, BAR_H))
+                    .desired_width(search_w)
+                    .min_size(vec2(search_w, BAR_H))
                     .align(Align2::LEFT_CENTER)
                     .margin(vec2(12.0, 0.0)),
             );
@@ -1570,6 +1633,43 @@ impl PlayNowApp {
                             self.settings.view_mode = *mode;
                         }
                     }
+                    // Filtre « Installés / Tous », dès qu'il y a des jeux non installés.
+                    if self.games.iter().any(|g| !g.installed) {
+                        ui.add_space(8.0);
+                        let on = self.settings.show_uninstalled;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(BAR_H, BAR_H), Sense::click());
+                        let radius = CornerRadius::same(8);
+                        if on {
+                            ui.painter()
+                                .rect_filled(rect, radius, p().accent.gamma_multiply(0.22));
+                        } else {
+                            ui.painter().rect_filled(
+                                rect,
+                                radius,
+                                if resp.hovered() { p().button_hover } else { p().button },
+                            );
+                        }
+                        paint_icon(
+                            ui.painter(),
+                            rect.center(),
+                            icons::DOWNLOAD,
+                            16.0,
+                            if on { p().accent } else { p().muted },
+                        );
+                        let tip = if on {
+                            "Jeux non installés affichés (cliquer pour ne voir que les jeux installés)"
+                        } else {
+                            "Seulement les jeux installés (cliquer pour afficher aussi les jeux possédés non installés)"
+                        };
+                        if resp
+                            .on_hover_text(tip)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.settings.show_uninstalled = !on;
+                        }
+                    }
                     ui.add_space(8.0);
                     egui::ComboBox::from_id_salt("sort")
                         .selected_text(format!(
@@ -1652,7 +1752,7 @@ impl PlayNowApp {
 
     fn sidebar_library(&mut self, ui: &mut egui::Ui) {
         side_title(ui, "BIBLIOTHÈQUE");
-        let shown = |g: &&Game| !self.is_hidden(&g.id);
+        let shown = |g: &&Game| self.listed(g);
         let total = self.games.iter().filter(shown).count();
         let recent = self
             .games
@@ -1708,7 +1808,7 @@ impl PlayNowApp {
             let n = self
                 .games
                 .iter()
-                .filter(|g| g.source == s && !self.is_hidden(&g.id))
+                .filter(|g| g.source == s && self.listed(g))
                 .count();
             if n == 0 || !self.settings.integration(s).enabled {
                 continue;
@@ -2028,8 +2128,9 @@ impl PlayNowApp {
             } else {
                 width - 200.0
             };
+            let name_color = if game.installed { p().text } else { p().muted };
             let mut job =
-                LayoutJob::simple_singleline(game.name.clone(), fonts::semibold(13.5), p().text);
+                LayoutJob::simple_singleline(game.name.clone(), fonts::semibold(13.5), name_color);
             job.wrap = TextWrapping::truncate_at_width(name_w);
             let galley = painter.layout_job(job);
             painter.galley(
@@ -2096,7 +2197,19 @@ impl PlayNowApp {
                     color,
                 );
             } else if resp.hovered() {
-                play_button(painter, right - vec2(12.0, 0.0), 12.0);
+                if game.installed {
+                    play_button(painter, right - vec2(12.0, 0.0), 12.0);
+                } else {
+                    install_button(painter, right - vec2(12.0, 0.0), 12.0);
+                }
+            } else if !game.installed {
+                painter.text(
+                    right,
+                    Align2::RIGHT_CENTER,
+                    "NON INSTALLÉ",
+                    FontId::proportional(11.5),
+                    p().muted,
+                );
             }
             if resp.double_clicked()
                 || (resp.clicked()
@@ -2204,11 +2317,25 @@ impl PlayNowApp {
                 CornerRadius::same(p().radius),
                 Color32::from_black_alpha((110.0 * anim) as u8),
             );
-            play_button(
-                painter,
-                cover.center(),
-                (w / 160.0).clamp(0.6, 1.2) * 28.0 * (0.85 + 0.15 * anim),
-            );
+            let r = (w / 160.0).clamp(0.6, 1.2) * 28.0 * (0.85 + 0.15 * anim);
+            if game.installed {
+                play_button(painter, cover.center(), r);
+            } else {
+                install_button(painter, cover.center(), r);
+            }
+        } else if !game.installed {
+            // Jeu possédé mais pas installé : jaquette atténuée et pastille « à installer ».
+            let veil = if p().dark {
+                Color32::from_black_alpha(150)
+            } else {
+                Color32::from_white_alpha(150)
+            };
+            painter.rect_filled(cover, CornerRadius::same(p().radius), veil);
+            let r = (w / 160.0).clamp(0.7, 1.0) * 13.0;
+            let c = cover.right_top() + vec2(-r - 7.0, r + 7.0);
+            painter.circle_filled(c, r + 1.5, Color32::from_black_alpha(90));
+            painter.circle_filled(c, r, p().panel);
+            paint_icon(painter, c, icons::DOWNLOAD, r * 1.1, p().muted);
         }
         let border = match session.map(|s| s.phase) {
             Some(p) => Stroke::new(2.0, phase_color(p)),
@@ -2250,7 +2377,8 @@ impl PlayNowApp {
         } else {
             fonts::semibold(13.5)
         };
-        let mut job = LayoutJob::simple_singleline(game.name.clone(), name_font, p().text);
+        let name_color = if game.installed { p().text } else { p().muted };
+        let mut job = LayoutJob::simple_singleline(game.name.clone(), name_font, name_color);
         job.wrap = TextWrapping::truncate_at_width(w);
         let galley = painter.layout_job(job);
         painter.galley(
@@ -3274,7 +3402,16 @@ impl PlayNowApp {
         let icons = self.source_textures();
         {
             {
-                let count = self.games.iter().filter(|g| g.source == source).count();
+                let count = self
+                    .games
+                    .iter()
+                    .filter(|g| g.source == source && g.installed)
+                    .count();
+                let missing = self
+                    .games
+                    .iter()
+                    .filter(|g| g.source == source && !g.installed)
+                    .count();
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
                     source_icon(ui, r, source, &icons);
@@ -3300,10 +3437,13 @@ impl PlayNowApp {
                     } else if count == 0 {
                         "Aucun jeu trouvé pour l'instant.".to_string()
                     } else {
-                        format!("{count} jeu(x) importé(s).")
+                        format!("{count} jeu(x) installé(s) importé(s).")
                     };
                     hint(ui, &status);
                 });
+                if source.supports_owned() {
+                    self.owned_group(ui, source, missing);
+                }
                 if source == Source::Riot {
                     self.porofessor_group(ui);
                 }
@@ -3419,6 +3559,92 @@ impl PlayNowApp {
                 });
             }
         }
+    }
+
+    /// Jeux possédés non installés d'une intégration (bêta) : option, clés d'API, explications.
+    fn owned_group(&mut self, ui: &mut egui::Ui, source: Source, missing: usize) {
+        let enabled = self.settings.integration(source).enabled;
+        let name = source.label();
+        let s = &mut self.settings;
+        group(ui, "Jeux possédés non installés (bêta)", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let integ = s.integration_mut(source);
+                ui.checkbox(
+                    &mut integ.show_owned,
+                    "Afficher aussi les jeux possédés mais pas installés",
+                );
+                let on = integ.show_owned;
+                let how = match source {
+                    Source::Steam => {
+                        "Liste officielle de Steam pour le compte connecté à Steam sur cet ordinateur. \
+                         Il faut une clé d'API Steam (gratuite) ; elle reste sur ton ordinateur. \
+                         Si rien n'apparaît, rends publics les détails des jeux de ton profil Steam."
+                    }
+                    Source::Itch => {
+                        "Jeux du compte connecté à l'application itch. Sans l'application, \
+                         colle une clé d'API itch.io (elle reste sur ton ordinateur)."
+                    }
+                    Source::Gog => "Jeux du compte connecté à GOG Galaxy (Galaxy doit être installé).",
+                    Source::Epic => {
+                        "Jeux du compte connecté au launcher Epic, d'après son catalogue en cache \
+                         (le launcher doit être installé et avoir été ouvert)."
+                    }
+                    Source::Heroic => {
+                        "Bibliothèques Epic, GOG et Amazon connectées dans Heroic (gardées en \
+                         cache par Heroic)."
+                    }
+                    Source::Lutris => "Jeux de ta bibliothèque Lutris qui ne sont pas installés.",
+                    Source::Riot => "Les jeux Riot (gratuits), installables avec le client Riot.",
+                    _ => "",
+                };
+                hint(ui, how);
+                let key_field =
+                    |ui: &mut egui::Ui, key: &mut String, label: &str, url: &str, link: &str| {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.add(
+                                egui::TextEdit::singleline(key)
+                                    .password(true)
+                                    .desired_width(280.0),
+                            );
+                            if ui.button(format!("{}  {link}", icons::GLOBE)).clicked() {
+                                let _ = open::that_detached(url);
+                            }
+                        });
+                    };
+                ui.add_enabled_ui(on, |ui| match source {
+                    Source::Steam => key_field(
+                        ui,
+                        &mut s.steam_api_key,
+                        "Clé d'API Steam :",
+                        "https://steamcommunity.com/dev/apikey",
+                        "Créer ma clé",
+                    ),
+                    Source::Itch => key_field(
+                        ui,
+                        &mut s.itch_api_key,
+                        "Clé d'API itch.io (facultative) :",
+                        "https://itch.io/user/settings/api-keys",
+                        "Créer ma clé",
+                    ),
+                    _ => {}
+                });
+                if on {
+                    let text = if missing == 0 {
+                        format!(
+                            "Aucun jeu non installé trouvé pour l'instant. Après « Actualiser », \
+                             le journal (À propos) indique ce que {name} a répondu."
+                        )
+                    } else {
+                        format!(
+                            "{missing} jeu(x) non installé(s), grisés dans la bibliothèque : clic \
+                             pour l'installer avec {name}."
+                        )
+                    };
+                    hint(ui, &text);
+                }
+            });
+        });
     }
 
     /// Réglages de Porofessor (page Riot Games).
@@ -3572,7 +3798,16 @@ impl PlayNowApp {
             if !source.available() {
                 continue;
             }
-            let count = self.games.iter().filter(|g| g.source == source).count();
+            let count = self
+                .games
+                .iter()
+                .filter(|g| g.source == source && g.installed)
+                .count();
+            let missing = self
+                .games
+                .iter()
+                .filter(|g| g.source == source && !g.installed)
+                .count();
             let integ = self.settings.integration_mut(source);
             let card = drag_source(
                 ui,
@@ -3601,8 +3836,10 @@ impl PlayNowApp {
                                         "Désactivée".to_string()
                                     } else if count == 0 && source == Source::Manual {
                                         "Aucun jeu ajouté".to_string()
-                                    } else if count == 0 {
+                                    } else if count == 0 && missing == 0 {
                                         "Aucun jeu trouvé".to_string()
+                                    } else if missing > 0 {
+                                        format!("{count} installé(s) · {missing} non installé(s)")
                                     } else {
                                         format!("{count} jeu(x)")
                                     };
@@ -3686,7 +3923,12 @@ impl PlayNowApp {
             .into_iter()
             .filter(|s| s.available())
             .collect();
-        let count = |s: Source| self.games.iter().filter(|g| g.source == s).count();
+        let count = |s: Source| {
+            self.games
+                .iter()
+                .filter(|g| g.source == s && g.installed)
+                .count()
+        };
         // Les launchers où des jeux ont été trouvés d'abord.
         sources.sort_by_key(|s| (count(*s) == 0, Source::ALL.iter().position(|x| x == s)));
         let counts: Vec<usize> = sources.iter().map(|s| count(*s)).collect();
@@ -4198,7 +4440,15 @@ impl PlayNowApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let covers_left = self.auto_pending.len();
                 let hidden = self.hidden_count();
-                let mut text = format!("{} jeux", self.games.len() - hidden);
+                let missing = self
+                    .games
+                    .iter()
+                    .filter(|g| !g.installed && !self.is_hidden(&g.id))
+                    .count();
+                let mut text = format!("{} jeux installés", self.games.len() - hidden - missing);
+                if missing > 0 {
+                    text = format!("{text} · {missing} non installé(s)");
+                }
                 if hidden > 0 {
                     text = format!("{text} · {hidden} masqué(s)");
                 }
@@ -4416,6 +4666,13 @@ fn game_menu(
             "Arrêter le suivi",
             Action::StopTracking(id.clone()),
         );
+    } else if !game.installed {
+        item(
+            ui,
+            icons::DOWNLOAD,
+            &format!("Installer avec {}", game.source.label()),
+            Action::Launch(id.clone()),
+        );
     } else {
         item(ui, icons::PLAY, "Jouer", Action::Launch(id.clone()));
     }
@@ -4586,7 +4843,18 @@ fn game_tooltip(g: &Game) -> String {
         .last_played
         .map(relative_day)
         .unwrap_or_else(|| "jamais".into());
-    format!("Temps de jeu : {played} · Dernière partie : {last}")
+    let text = format!("Temps de jeu : {played} · Dernière partie : {last}");
+    if g.installed {
+        text
+    } else {
+        format!("Non installé (possédé sur {}) · {text}", g.source.label())
+    }
+}
+
+/// Bouton rond « Installer » (flèche vers le bas), pendant de `play_button`.
+fn install_button(painter: &egui::Painter, c: Pos2, r: f32) {
+    painter.circle_filled(c, r, p().accent);
+    paint_icon(painter, c, icons::DOWNLOAD, r * 1.05, p().on_accent);
 }
 
 // ---------------------------------------------------------------- dessin
@@ -5096,5 +5364,21 @@ mod riot_tests {
         assert_eq!(super::initials("ELDEN RING"), "ER");
         assert_eq!(super::initials("Celeste"), "C");
         assert_eq!(super::initials("Baldur's Gate 3"), "BG");
+    }
+}
+
+/// Ouvre le launcher pour installer un jeu possédé (lien d'installation ou programme du
+/// launcher avec ses arguments).
+fn open_install(launch: &LaunchMethod) -> Result<(), String> {
+    match launch {
+        LaunchMethod::Uri(uri) => open::that_detached(uri).map_err(|e| e.to_string()),
+        LaunchMethod::Exe { path, args, cwd } => {
+            let mut cmd = std::process::Command::new(path);
+            cmd.args(args);
+            if let Some(dir) = cwd {
+                cmd.current_dir(dir);
+            }
+            cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+        }
     }
 }

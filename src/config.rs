@@ -114,6 +114,8 @@ pub struct Integration {
     pub only_if_started_by_us: bool,
     /// Dossier du launcher choisi par l'utilisateur (MultiMC / Prism), vide = détection automatique.
     pub launcher_dir: String,
+    /// Afficher aussi les jeux possédés mais pas installés (intégrations qui le permettent).
+    pub show_owned: bool,
 }
 
 impl Default for Integration {
@@ -124,6 +126,7 @@ impl Default for Integration {
             close_delay_secs: 20,
             only_if_started_by_us: false,
             launcher_dir: String::new(),
+            show_owned: false,
         }
     }
 }
@@ -187,6 +190,12 @@ pub struct Settings {
     /// Jeux masqués de la bibliothèque (identifiants), à réafficher depuis « Masqués »
     /// ou Paramètres → Jeux.
     pub hidden_games: Vec<String>,
+    /// Clé de l'API Web de Steam (jeux Steam possédés).
+    pub steam_api_key: String,
+    /// Clé d'API itch.io (jeux itch.io possédés, si l'application itch n'est pas installée).
+    pub itch_api_key: String,
+    /// Afficher les jeux non installés dans la bibliothèque (filtre « Installés / Tous »).
+    pub show_uninstalled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,6 +252,9 @@ impl Default for Settings {
             sgdb_all_covers: false,
             sgdb_excluded: Vec::new(),
             hidden_games: Vec::new(),
+            steam_api_key: String::new(),
+            itch_api_key: String::new(),
+            show_uninstalled: true,
             porofessor: PorofessorSettings::default(),
         }
     }
