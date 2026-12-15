@@ -247,6 +247,10 @@ pub struct Game {
     /// Jaquette officielle fournie par le launcher (ex. Lutris).
     #[serde(default)]
     pub cover_source: Option<PathBuf>,
+    /// Jaquette officielle en ligne, donnée par le launcher : adresse d'image (Epic, Heroic),
+    /// `gogapi:<id>` (GOG) ou `msstore:<id>` (Xbox / Microsoft Store).
+    #[serde(default)]
+    pub cover_url: Option<String>,
 }
 
 /// Programme associé à un jeu : lancé avec lui, éventuellement fermé à la fin de la partie.
@@ -283,6 +287,7 @@ impl Game {
             icon_custom: false,
             icon_source: None,
             cover_source: None,
+            cover_url: None,
         }
     }
 

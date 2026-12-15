@@ -19,6 +19,14 @@ fn attr(xml: &str, tag: &str, name: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+/// Texte de la balise `<tag>…</tag>`.
+fn text_of(xml: &str, tag: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = xml[start..].find(&format!("</{tag}>"))?;
+    let v = xml[start..start + end].trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
 /// Jeu décrit par le MicrosoftGame.config de ce dossier.
 pub fn game_in(dir: &Path, family: &str) -> Option<Game> {
     let config = std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok()?;
@@ -43,6 +51,8 @@ pub fn game_in(dir: &Path, family: &str) -> Option<Game> {
                 .map(|exe| dir.join(exe.replace('\\', std::path::MAIN_SEPARATOR_STR)))
                 .filter(|p| p.is_file())
         });
+    // Jaquette officielle de la boutique Microsoft (StoreId du jeu).
+    g.cover_url = text_of(&config, "StoreId").map(|id| format!("msstore:{id}"));
     g.install_dir = Some(dir.to_path_buf());
     Some(g)
 }
@@ -89,6 +99,7 @@ mod tests {
             r#"<?xml version="1.0"?><Game configVersion="1">
             <Identity Name="Microsoft.624F8B84B80" Publisher="CN=x" Version="1.0.0.0"/>
             <ExecutableList><Executable Name="ForzaHorizon5.exe" Id="ForzaHorizon5" TargetDeviceFamily="PC"/></ExecutableList>
+            <StoreId>9NKX70BBCDRN</StoreId>
             <ShellVisuals DefaultDisplayName="Forza Horizon 5" PublisherDisplayName="Xbox" StoreLogo="StoreLogo.png"/>
             </Game>"#,
         )
@@ -98,5 +109,6 @@ mod tests {
         assert!(matches!(&g.launch, LaunchMethod::Uri(u)
             if u == r"shell:AppsFolder\Microsoft.624F8B84B80_8wekyb3d8bbwe!ForzaHorizon5"));
         assert!(g.icon_source.is_some_and(|p| p.ends_with("StoreLogo.png")));
+        assert_eq!(g.cover_url.as_deref(), Some("msstore:9NKX70BBCDRN"));
     }
 }

@@ -235,6 +235,7 @@ fn scan_install(install: &Install) -> Vec<Game> {
             icon_custom: false,
             icon_source,
             cover_source: None,
+            cover_url: None,
         });
     }
     games

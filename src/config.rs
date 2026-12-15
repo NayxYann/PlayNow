@@ -203,7 +203,7 @@ impl Default for PorofessorSettings {
 }
 
 /// Version actuelle du format des réglages.
-const SETTINGS_VERSION: u32 = 4;
+const SETTINGS_VERSION: u32 = 5;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -217,7 +217,7 @@ impl Default for Settings {
             autostart: false,
             start_minimized: true,
             tray_enabled: true,
-            close_to_tray: false,
+            close_to_tray: true,
             on_game_start: GameStartAction::Reduire,
             restore_on_game_end: true,
             theme_mode: ThemeMode::Systeme,
@@ -377,6 +377,10 @@ fn migrate(s: &mut Settings) {
         if p.iter().any(|x| x == "league_of_legends") && !p.iter().any(|x| x == "tft") {
             p.push("tft".into());
         }
+    }
+    if s.version < 5 {
+        // v1.3.1 : la croix réduit dans la zone de notification par défaut.
+        s.close_to_tray = true;
     }
     s.version = SETTINGS_VERSION;
 }

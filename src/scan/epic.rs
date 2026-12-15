@@ -50,14 +50,60 @@ struct InstalledItem {
     item_id: Option<String>,
 }
 
+/// Jaquettes verticales du catalogue en cache du launcher (`catcache.bin` : JSON en base64) :
+/// identifiant catalogue → adresse de l'image.
+fn catalog_art(path: &std::path::Path) -> std::collections::HashMap<String, String> {
+    use base64::Engine as _;
+    let mut map = std::collections::HashMap::new();
+    let Ok(raw) = std::fs::read(path) else {
+        return map;
+    };
+    let raw: Vec<u8> = raw
+        .into_iter()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&raw) else {
+        return map;
+    };
+    let Ok(items) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
+        return map;
+    };
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let images = item
+            .get("keyImages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let url = ["DieselGameBoxTall", "OfferImageTall", "Thumbnail"]
+            .iter()
+            .find_map(|kind| {
+                images.iter().find_map(|img| {
+                    (img.get("type").and_then(|t| t.as_str()) == Some(kind))
+                        .then(|| img.get("url").and_then(|u| u.as_str()))
+                        .flatten()
+                })
+            });
+        if let Some(url) = url {
+            map.insert(id.to_string(), url.to_string());
+        }
+    }
+    map
+}
+
 pub fn scan() -> Vec<Game> {
+    let data = epic_data().join("EpicGamesLauncher").join("Data");
+    let mut games = scan_manifests(&data.join("Manifests"));
+    // Jaquettes officielles d'Epic (catalogue en cache du launcher).
+    let art = catalog_art(&data.join("Catalog").join("catcache.bin"));
+    for g in &mut games {
+        if let Some(item) = g.cover_url.take() {
+            g.cover_url = art.get(&item).cloned();
+        }
+    }
     let data = epic_data();
-    let mut games = scan_manifests(
-        &data
-            .join("EpicGamesLauncher")
-            .join("Data")
-            .join("Manifests"),
-    );
     let from_manifests = games.len();
     // Secours : jeux listés par le launcher mais sans manifeste lisible.
     if let Some(text) = json_text(
@@ -97,6 +143,7 @@ pub fn scan() -> Vec<Game> {
             g.icon_source = crate::exeicon::guess_executables(&dir, &name)
                 .into_iter()
                 .next();
+            g.cover_url = item.item_id.as_ref().and_then(|i| art.get(i).cloned());
             g.install_dir = Some(dir);
             games.push(g);
         }
@@ -188,6 +235,8 @@ fn scan_manifests(dir: &std::path::Path) -> Vec<Game> {
             icon_custom: false,
             icon_source,
             cover_source: None,
+            // Identifiant catalogue : remplacé par l'adresse de la jaquette dans `scan`.
+            cover_url: m.catalog_item_id.clone(),
         });
     }
     games
@@ -220,5 +269,24 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].name, "Hades");
         assert!(matches!(&g[0].launch, LaunchMethod::Uri(u) if u.contains("ns%3Ait%3AMin")));
+    }
+
+    #[test]
+    fn catalogue_epic() {
+        use base64::Engine as _;
+        let json = r#"[{"id":"it","namespace":"ns","title":"Hades","keyImages":[
+            {"type":"DieselGameBox","url":"https://cdn/large.jpg"},
+            {"type":"DieselGameBoxTall","url":"https://cdn/tall.jpg"}]}]"#;
+        let path = std::env::temp_dir().join("playnow-catcache.bin");
+        std::fs::write(
+            &path,
+            base64::engine::general_purpose::STANDARD.encode(json),
+        )
+        .unwrap();
+        let art = catalog_art(&path);
+        assert_eq!(
+            art.get("it").map(String::as_str),
+            Some("https://cdn/tall.jpg")
+        );
     }
 }

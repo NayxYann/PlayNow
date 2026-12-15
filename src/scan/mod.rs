@@ -17,6 +17,14 @@ mod rockstar;
 mod ubisoft;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod uninstall;
+
+/// Programmes installés déclarés à Windows (pour trouver les icônes des launchers).
+#[cfg(windows)]
+pub use uninstall::Entry as UninstallEntry;
+#[cfg(windows)]
+pub fn uninstall_entries() -> Vec<UninstallEntry> {
+    uninstall::entries()
+}
 #[cfg_attr(not(windows), allow(dead_code))]
 mod xbox;
 

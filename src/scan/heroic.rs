@@ -38,6 +38,7 @@ fn make_game(app: &str, runner: &str, title: String, install: Option<PathBuf>) -
         icon_custom: false,
         icon_source: None,
         cover_source: None,
+        cover_url: None,
     }
 }
 
@@ -64,6 +65,38 @@ fn gog_titles(root: &Path) -> HashMap<String, String> {
     map
 }
 
+/// Jaquettes verticales connues de Heroic (bibliothèques Epic et GOG en cache) :
+/// identifiant du jeu → adresse de l'image (`art_cover`).
+fn library_art(root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for file in [
+        "store_cache/legendary_library.json",
+        "store_cache/gog_library.json",
+        "gog_store/library.json",
+        "lib-cache/library.json",
+    ] {
+        let Some(v) = read_json(&root.join(file)) else {
+            continue;
+        };
+        let list = ["library", "games"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+        for g in list {
+            let id = g.get("app_name").and_then(Value::as_str);
+            let art = g
+                .get("art_cover")
+                .and_then(Value::as_str)
+                .filter(|u| u.starts_with("http"));
+            if let (Some(id), Some(art)) = (id, art) {
+                map.entry(id.to_string()).or_insert_with(|| art.to_string());
+            }
+        }
+    }
+    map
+}
+
 pub fn scan() -> Vec<Game> {
     let mut games: Vec<Game> = Vec::new();
 
@@ -71,6 +104,7 @@ pub fn scan() -> Vec<Game> {
         if !root.is_dir() {
             continue;
         }
+        let art = library_art(&root);
 
         // Epic via Legendary : { "AppName": { "title": …, "install_path": …, "is_dlc": … } }
         if let Some(Value::Object(map)) =
@@ -93,6 +127,7 @@ pub fn scan() -> Vec<Game> {
                 let exe = info.get("executable").and_then(Value::as_str);
                 let mut game = make_game(&app, "legendary", title, install.clone());
                 game.icon_source = install.zip(exe).map(|(d, e)| d.join(e));
+                game.cover_url = art.get(&app).cloned();
                 games.push(game);
             }
         }
@@ -128,6 +163,10 @@ pub fn scan() -> Vec<Game> {
                 game.icon_source = install
                     .map(|d| d.join(format!("goggame-{app}.ico")))
                     .filter(|p| p.is_file());
+                game.cover_url = art
+                    .get(app)
+                    .cloned()
+                    .or_else(|| Some(format!("gogapi:{app}")));
                 games.push(game);
             }
         }

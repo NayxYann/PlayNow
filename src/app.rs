@@ -467,7 +467,11 @@ impl PlayNowApp {
         let ctx = self.ctx.clone();
         let mc = self.minecraft_dir();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::launcher_icons::find_all(mc.as_deref()));
+            // D'abord les launchers installés, puis les icônes des sites pour les autres.
+            let local = crate::launcher_icons::find_local(mc.as_deref());
+            let _ = tx.send(local.clone());
+            ctx.request_repaint();
+            let _ = tx.send(crate::launcher_icons::add_web(local));
             ctx.request_repaint();
         });
         self.launcher_icons_rx = Some(rx);
@@ -607,6 +611,11 @@ impl PlayNowApp {
             install_dir: game.install_dir.clone(),
             icon_source: game.icon_source.clone(),
             cover_source: game.cover_source.clone(),
+            cover_url: game.cover_url.clone(),
+            color: {
+                let c = game.source.color();
+                [c.r(), c.g(), c.b()]
+            },
         }
     }
 
@@ -701,11 +710,17 @@ impl PlayNowApp {
             self.refresh_tray();
         }
 
-        if let Some(rx) = &self.launcher_icons_rx
-            && let Ok(icons) = rx.try_recv()
-        {
-            self.launcher_icons = icons;
-            self.launcher_icons_rx = None;
+        if let Some(rx) = &self.launcher_icons_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(icons) => self.launcher_icons = icons,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.launcher_icons_rx = None;
+                        break;
+                    }
+                }
+            }
         }
 
         // Commandes de la zone de notification.
@@ -2986,6 +3001,14 @@ impl PlayNowApp {
     fn welcome(&mut self, ui: &mut egui::Ui) {
         self.ensure_logo();
         let icons = self.source_textures();
+        // Les icônes arrivent en arrière-plan : on redessine jusqu'à les avoir toutes.
+        let missing = {
+            let textures = self.textures.borrow();
+            self.launcher_icons.values().any(|p| textures.is_loading(p))
+        };
+        if self.launcher_icons_rx.is_some() || missing {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+        }
         let scanning = self.scan_rx.is_some();
         let mut sources: Vec<Source> = self
             .settings

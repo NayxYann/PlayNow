@@ -1,32 +1,111 @@
-//! Icônes des launchers pour la page Intégrations.
+//! Icônes des launchers pour la page Intégrations et l'accueil.
 //!
-//! Elles sont lues sur l'ordinateur de l'utilisateur, dans les programmes installés (icône
-//! de l'exécutable sous Windows, thème d'icônes sous Linux) : PlayNow n'embarque aucun logo.
-//! Un launcher absent garde sa vignette de couleur.
+//! PlayNow n'embarque aucun logo. Les icônes viennent :
+//! 1. des programmes installés (icône de l'exécutable sous Windows, trouvé aux emplacements
+//!    habituels ou dans « Ajouter ou supprimer des programmes » ; thème d'icônes sous Linux) ;
+//! 2. sinon, de l'icône publiée par le site officiel du launcher (mise en cache).
+//!
+//! À défaut, le launcher garde sa vignette de couleur.
 
 use crate::model::Source;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Icônes trouvées, en fichiers PNG (ou image du thème d'icônes).
-pub fn find_all(minecraft_dir: Option<&Path>) -> HashMap<Source, PathBuf> {
-    let mut out = HashMap::new();
-    for source in Source::ALL.into_iter().filter(|s| s.available()) {
-        if let Some(p) = find(source, minecraft_dir) {
-            out.insert(source, p);
-        }
-    }
-    out
+/// Icônes des launchers installés (rapide, sans réseau).
+pub fn find_local(minecraft_dir: Option<&Path>) -> HashMap<Source, PathBuf> {
+    #[cfg(windows)]
+    let entries = crate::scan::uninstall_entries();
+    #[cfg(not(windows))]
+    let entries: Vec<()> = Vec::new();
+    Source::ALL
+        .into_iter()
+        .filter(|s| s.available())
+        .filter_map(|s| find(s, minecraft_dir, &entries).map(|p| (s, p)))
+        .collect()
 }
 
-fn find(source: Source, minecraft_dir: Option<&Path>) -> Option<PathBuf> {
+/// Complète avec les icônes des sites officiels pour les launchers non installés.
+pub fn add_web(mut icons: HashMap<Source, PathBuf>) -> HashMap<Source, PathBuf> {
+    let agent = crate::covers::make_agent();
+    for source in Source::ALL.into_iter().filter(|s| s.available()) {
+        if !icons.contains_key(&source)
+            && let Some(p) = web_icon(&agent, source)
+        {
+            icons.insert(source, p);
+        }
+    }
+    icons
+}
+
+fn cache_dir() -> PathBuf {
+    crate::config::data_dir().join("launchers")
+}
+
+/// Site officiel de chaque launcher (pour son icône quand il n'est pas installé).
+fn website(source: Source) -> Option<&'static str> {
+    Some(match source {
+        Source::Steam => "store.steampowered.com",
+        Source::Epic => "store.epicgames.com",
+        Source::Gog => "www.gog.com",
+        Source::Heroic => "heroicgameslauncher.com",
+        Source::Lutris => "lutris.net",
+        Source::Riot => "www.riotgames.com",
+        Source::MultiMc => "prismlauncher.org",
+        Source::BattleNet => "battle.net",
+        Source::Ea => "www.ea.com",
+        Source::Ubisoft => "www.ubisoft.com",
+        Source::Xbox => "www.xbox.com",
+        Source::Rockstar => "www.rockstargames.com",
+        Source::Itch => "itch.io",
+        Source::Bottles => "usebottles.com",
+        Source::Manual => return None,
+    })
+}
+
+/// Icône publiée par le site du launcher (service d'icônes de sites de Google, 128 px),
+/// gardée en cache : une seule requête par launcher.
+fn web_icon(agent: &ureq::Agent, source: Source) -> Option<PathBuf> {
+    let site = website(source)?;
+    let cache = cache_dir().join(format!("{source:?}-web.png").to_lowercase());
+    if cache.is_file() {
+        return Some(cache);
+    }
+    let url = format!("https://www.google.com/s2/favicons?domain={site}&sz=128");
+    let bytes = agent
+        .get(&url)
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(2_000_000)
+        .read_to_vec()
+        .ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    // Une icône minuscule (16 px) serait floue : on garde la vignette.
+    if img.width() < 48 {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(cache_dir());
+    img.save(&cache).ok()?;
+    Some(cache)
+}
+
+#[cfg(windows)]
+type Entries = Vec<crate::scan::UninstallEntry>;
+#[cfg(not(windows))]
+type Entries = Vec<()>;
+
+fn find(source: Source, minecraft_dir: Option<&Path>, entries: &Entries) -> Option<PathBuf> {
     if cfg!(windows) {
-        let exe = windows_exes(source, minecraft_dir)
-            .into_iter()
-            .find(|p| p.is_file())?;
-        let cache = crate::config::data_dir()
-            .join("launchers")
-            .join(format!("{source:?}.png").to_lowercase());
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut candidates = windows_exes(source, minecraft_dir);
+        #[cfg(windows)]
+        candidates.extend(registry_icons(source, entries));
+        #[cfg(not(windows))]
+        let _ = entries;
+        let exe = candidates.into_iter().find(|p| p.is_file())?;
+        let cache = cache_dir().join(format!("{source:?}.png").to_lowercase());
         let fresh = |c: &Path| {
             let (Ok(a), Ok(b)) = (c.metadata(), exe.metadata()) else {
                 return false;
@@ -34,7 +113,14 @@ fn find(source: Source, minecraft_dir: Option<&Path>) -> Option<PathBuf> {
             matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if x >= y)
         };
         if !fresh(&cache) {
-            let img = crate::exeicon::extract(&exe)?;
+            let is_exe = exe
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+            let img = if is_exe {
+                crate::exeicon::extract(&exe)?
+            } else {
+                image::open(&exe).ok()?
+            };
             let _ = std::fs::create_dir_all(cache.parent()?);
             img.save(&cache).ok()?;
         }
@@ -42,6 +128,59 @@ fn find(source: Source, minecraft_dir: Option<&Path>) -> Option<PathBuf> {
     } else {
         linux_icon(linux_names(source))
     }
+}
+
+/// Noms des launchers dans « Ajouter ou supprimer des programmes ».
+#[cfg(windows)]
+fn registry_names(source: Source) -> &'static [&'static str] {
+    match source {
+        Source::Steam => &["Steam"],
+        Source::Epic => &["Epic Games Launcher"],
+        Source::Gog => &["GOG GALAXY", "GOG Galaxy"],
+        Source::Heroic => &["Heroic"],
+        Source::Riot => &["Riot Client", "Riot Vanguard"],
+        Source::MultiMc => &["Prism Launcher", "MultiMC"],
+        Source::BattleNet => &["Battle.net"],
+        Source::Ea => &["EA app", "EA"],
+        Source::Ubisoft => &["Ubisoft Connect", "Ubisoft Game Launcher", "Uplay"],
+        Source::Rockstar => &["Rockstar Games Launcher"],
+        Source::Itch => &["itch"],
+        _ => &[],
+    }
+}
+
+/// Icônes déclarées par les launchers dans le registre (icône d'affichage, ou programme
+/// connu dans leur dossier d'installation).
+#[cfg(windows)]
+fn registry_icons(source: Source, entries: &Entries) -> Vec<PathBuf> {
+    let names = registry_names(source);
+    let mut out = Vec::new();
+    for e in entries {
+        if !names.iter().any(|n| e.name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        out.extend(e.icon.clone());
+        if let Some(dir) = &e.install_dir {
+            for exe in [
+                r"Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
+                "GalaxyClient.exe",
+                "Battle.net Launcher.exe",
+                "Battle.net.exe",
+                "UbisoftConnect.exe",
+                "upc.exe",
+                "Launcher.exe",
+                r"EA Desktop\EADesktop.exe",
+                "EADesktop.exe",
+                "Heroic.exe",
+                "prismlauncher.exe",
+                "steam.exe",
+                "itch.exe",
+            ] {
+                out.push(dir.join(exe));
+            }
+        }
+    }
+    out
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {

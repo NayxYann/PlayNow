@@ -140,6 +140,7 @@ pub fn scan() -> Vec<Game> {
                     icon_custom: false,
                     icon_source: None,
                     cover_source: None,
+                    cover_url: None,
                 });
             }
         }

@@ -1,3 +1,22 @@
+## PlayNow 1.3.1
+
+- **Icônes de tous les launchers** : aussi trouvées via « Ajouter ou supprimer des programmes » de Windows ; pour un launcher non installé, l'icône de son site officiel (gardée en cache). Elles s'affichent aussi sur la page d'accueil du premier démarrage.
+- **Jaquettes des jeux hors Steam** :
+  - Epic : jaquette officielle du catalogue en cache du launcher ;
+  - Heroic (Epic et GOG) : jaquette de la bibliothèque Heroic ;
+  - GOG : jaquette officielle de l'API GOG ;
+  - Xbox : affiche officielle de la boutique Microsoft ;
+  - sans jaquette officielle (Riot Games, jeux ajoutés à la main…) : une jaquette composée avec l'icône du jeu sur un fond aux couleurs du launcher, au lieu d'une carte vide.
+- **La croix réduit dans la zone de notification** par défaut (réglage dans Paramètres → Général).
+
+### Téléchargement
+
+- **Windows** : `PlayNow-Setup-1.3.1.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.3
 
 ### Nouveautés
@@ -16,12 +35,6 @@
 - Images gardées en mémoire à la taille d'affichage (et non plus en pleine résolution), libérées quand la fenêtre est cachée ou réduite.
 - Aucun rafraîchissement de l'interface quand la fenêtre n'est pas visible ; aucune activité au repos.
 - Chargeurs d'images inutilisés retirés, exécutable optimisé (LTO).
-
-### Téléchargement
-
-- **Windows** : `PlayNow-Setup-1.3.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante (PlayNow est fermé automatiquement) ; tes jeux et réglages sont conservés.
-- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
-- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ---
 

@@ -96,6 +96,10 @@ pub struct GameInfo {
     pub icon_source: Option<PathBuf>,
     /// Jaquette fournie par le launcher (ex. Lutris).
     pub cover_source: Option<PathBuf>,
+    /// Jaquette officielle en ligne (Epic, Heroic, `gogapi:`, `msstore:`).
+    pub cover_url: Option<String>,
+    /// Couleur de l'intégration (fond de la jaquette composée, en dernier recours).
+    pub color: [u8; 3],
 }
 
 pub enum CoverJob {
@@ -138,7 +142,7 @@ pub fn start_worker(results: Sender<CoverResult>, ctx: eframe::egui::Context) ->
     tx
 }
 
-fn make_agent() -> ureq::Agent {
+pub fn make_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
@@ -203,6 +207,18 @@ fn auto(agent: &ureq::Agent, game_id: &str, kind: MediaKind, info: &GameInfo) ->
             {
                 return Some(p);
             }
+            // Aucune jaquette officielle : une jaquette composée avec l'icône du jeu, pour
+            // que la carte ne reste pas vide.
+            // (Pas pour un jeu qui a une jaquette officielle en ligne : sans réseau, on
+            // réessaiera plutôt au prochain démarrage.)
+            let has_online = info.steam_appid.is_some() || info.cover_url.is_some();
+            if !has_online && let Some(p) = composed_cover(agent, game_id, info) {
+                config::log(format!(
+                    "Jaquette de « {} » : composée avec l'icône du jeu",
+                    info.name
+                ));
+                return Some(p);
+            }
             config::log(format!(
                 "aucune jaquette automatique pour « {} »",
                 info.name
@@ -261,6 +277,27 @@ fn official_covers(agent: &ureq::Agent, info: &GameInfo) -> Vec<Candidate> {
     if let Some(p) = info.cover_source.as_ref().filter(|p| p.is_file()) {
         push(Candidate::local(p, "Launcher", image_size(p)));
     }
+    // Jaquette officielle donnée par le launcher (verticale : format Portrait seulement).
+    let mut launcher_cover = false;
+    if info.format == CoverFormat::Portrait
+        && let Some(url) = &info.cover_url
+    {
+        let resolved = if let Some(id) = url.strip_prefix("gogapi:") {
+            gog_cover(agent, id)
+        } else if let Some(id) = url.strip_prefix("msstore:") {
+            msstore_cover(agent, id)
+        } else {
+            Some(url.clone())
+        };
+        if let Some(u) = resolved {
+            launcher_cover = true;
+            push(Candidate {
+                url: u,
+                origin: "Launcher (en ligne)".into(),
+                size: None,
+            });
+        }
+    }
     if let Some(appid) = info.steam_appid {
         for c in steam_local_covers(&crate::scan::steam_roots(), appid, info.format) {
             push(c);
@@ -269,7 +306,7 @@ fn official_covers(agent: &ureq::Agent, info: &GameInfo) -> Vec<Candidate> {
             push(c);
         }
     }
-    let have_official = info.steam_appid.is_some() || info.cover_source.is_some();
+    let have_official = info.steam_appid.is_some() || info.cover_source.is_some() || launcher_cover;
     // Boutique Steam : uniquement un jeu au nom identique (jamais de jeu « approchant »).
     if info.steam_lookup
         && info.format != CoverFormat::Carre
@@ -321,6 +358,79 @@ fn official_icons(agent: &ureq::Agent, info: &GameInfo, game_id: &str) -> Vec<Ca
         list.extend(steam_online_icon(agent, appid));
     }
     list
+}
+
+// ---------------------------------------------------------------- autres boutiques
+
+/// Jaquette verticale d'un jeu GOG (API publique de GOG).
+fn gog_cover(agent: &ureq::Agent, id: &str) -> Option<String> {
+    let url = format!("https://api.gog.com/v2/games/{}?locale=fr-FR", encode(id));
+    let v: serde_json::Value = agent.get(&url).call().ok()?.body_mut().read_json().ok()?;
+    let href = v
+        .pointer("/_links/boxArtImage/href")
+        .and_then(|h| h.as_str())?;
+    Some(href.to_string())
+}
+
+/// Affiche verticale d'un jeu de la boutique Microsoft (catalogue public de la boutique).
+fn msstore_cover(agent: &ureq::Agent, id: &str) -> Option<String> {
+    let url = format!(
+        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market=FR&languages=fr-fr",
+        encode(id)
+    );
+    let v: serde_json::Value = agent.get(&url).call().ok()?.body_mut().read_json().ok()?;
+    let images = v
+        .pointer("/Products/0/LocalizedProperties/0/Images")?
+        .as_array()?;
+    let uri = ["Poster", "BoxArt"].iter().find_map(|purpose| {
+        images.iter().find_map(|img| {
+            (img.get("ImagePurpose").and_then(|p| p.as_str()) == Some(purpose))
+                .then(|| img.get("Uri").and_then(|u| u.as_str()))
+                .flatten()
+        })
+    })?;
+    Some(if uri.starts_with("//") {
+        format!("https:{uri}")
+    } else {
+        uri.to_string()
+    })
+}
+
+/// Jaquette composée : fond dégradé de la couleur de l'intégration, icône du jeu au centre.
+fn composed_cover(agent: &ureq::Agent, game_id: &str, info: &GameInfo) -> Option<PathBuf> {
+    let icon = official_icons(agent, info, game_id)
+        .into_iter()
+        .filter(|c| !c.url.starts_with("http"))
+        .find_map(|c| image::open(&c.url).ok())?;
+    let img = compose(&icon, info.color, info.format);
+    store(img, false, game_id, MediaKind::Cover, None).ok()
+}
+
+fn compose(icon: &image::DynamicImage, color: [u8; 3], format: CoverFormat) -> image::DynamicImage {
+    let (w, h) = match format {
+        CoverFormat::Portrait => (600u32, 900u32),
+        CoverFormat::Paysage => (920, 430),
+        CoverFormat::Carre => (600, 600),
+    };
+    let base = [18.0f32, 18.0, 22.0];
+    let mut canvas = image::RgbaImage::new(w, h);
+    let (cx, cy) = (w as f32 / 2.0, h as f32 * 0.45);
+    let reach = (w.max(h) as f32) * 0.75;
+    for (x, y, px) in canvas.enumerate_pixels_mut() {
+        // Dégradé vertical + halo autour de l'icône.
+        let t = y as f32 / h as f32;
+        let d = (((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() / reach).min(1.0);
+        let k = (0.42 * (1.0 - t) + 0.28 * (1.0 - d)).clamp(0.0, 0.62);
+        let mix = |i: usize| (base[i] + (color[i] as f32 - base[i]) * k).round() as u8;
+        *px = image::Rgba([mix(0), mix(1), mix(2), 255]);
+    }
+    // Pas plus de deux fois la taille d'origine : une petite icône resterait floue.
+    let size = ((w.min(h) as f32 * 0.45) as u32).min(icon.width().max(icon.height()) * 2);
+    let icon = icon.resize(size, size, image::imageops::FilterType::Lanczos3);
+    let x = (w - icon.width()) / 2;
+    let y = ((h as f32 * 0.45) as u32).saturating_sub(icon.height() / 2);
+    image::imageops::overlay(&mut canvas, &icon.to_rgba8(), x as i64, y as i64);
+    image::DynamicImage::ImageRgba8(canvas)
 }
 
 // ---------------------------------------------------------------- Steam
@@ -682,6 +792,25 @@ pub fn remove_cached(path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn jaquette_composee() {
+        let icon = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([255, 255, 255, 255]),
+        ));
+        let img = compose(&icon, [235, 60, 70], CoverFormat::Portrait);
+        assert_eq!((img.width(), img.height()), (600, 900));
+        // Icône blanche au centre, fond coloré foncé en bas.
+        let rgba = img.to_rgba8();
+        assert_eq!(rgba.get_pixel(300, 405)[0], 255);
+        assert!(rgba.get_pixel(10, 890)[0] < 120);
+        if let Ok(p) = std::env::var("PLAYNOW_SAVE_COMPOSE") {
+            let _ = img.save(p);
+        }
+    }
+
     use super::*;
 
     fn jpg(w: u32, h: u32) -> Vec<u8> {

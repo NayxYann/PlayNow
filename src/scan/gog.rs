@@ -78,6 +78,8 @@ pub fn scan() -> Vec<Game> {
                 icon_custom: false,
                 icon_source,
                 cover_source: None,
+                // Jaquette verticale officielle, demandée à l'API de GOG.
+                cover_url: Some(format!("gogapi:{game_id}")),
             });
         }
     }
