@@ -414,11 +414,45 @@ fn epic() -> Vec<Game> {
         .join("Data")
         .join("Catalog")
         .join("catcache.bin");
-    let Ok(raw) = std::fs::read(&file) else {
-        crate::config::log("Jeux possédés Epic : catalogue du launcher Epic introuvable");
-        return Vec::new();
-    };
-    epic_catalog(&raw)
+    let mut games = std::fs::read(&file)
+        .map(|raw| epic_catalog(&raw))
+        .unwrap_or_default();
+    // Nouveau launcher Epic (2026) : bibliothèque du compte en cache.
+    let v2 = super::epic::v2_root();
+    if let Some(root) = &v2 {
+        for g in epic_v2(root) {
+            if !games.iter().any(|x| x.id == g.id) {
+                games.push(g);
+            }
+        }
+    }
+    if !file.is_file() && v2.is_none() {
+        crate::config::log("Jeux possédés Epic : launcher Epic introuvable");
+    }
+    games
+}
+
+/// Bibliothèque du compte connecté au nouveau launcher Epic.
+fn epic_v2(root: &Path) -> Vec<Game> {
+    let catalog = super::epic::v2_catalog(root);
+    super::epic::v2_library(root)
+        .into_iter()
+        .filter(|i| i.namespace != "ue")
+        .filter(|i| catalog.get(&i.item_id).is_none_or(|c| c.2))
+        .map(|i| {
+            let mut g = owned_game(
+                format!("epic:{}", i.app_name),
+                i.title,
+                Source::Epic,
+                LaunchMethod::Uri(format!(
+                    "com.epicgames.launcher://apps/{}%3A{}%3A{}?action=install",
+                    i.namespace, i.item_id, i.app_name
+                )),
+            );
+            g.cover_url = catalog.get(&i.item_id).and_then(|c| c.1.clone());
+            g
+        })
+        .collect()
 }
 
 /// Jeux du catalogue en cache du launcher Epic (JSON en base64).

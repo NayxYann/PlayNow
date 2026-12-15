@@ -1,3 +1,13 @@
+## PlayNow 2.0 bêta 3
+
+### Epic Games : nouveau launcher
+
+- Prise en charge du **nouveau launcher Epic** (2026), qui range ses données dans `AppData\Local\com.epicgames.eglv2` au lieu de `C:\ProgramData\Epic` : les jeux Epic installés avec lui n'étaient pas détectés du tout.
+- Jeux installés : nom, dossier, icône de l'exécutable et jaquette officielle.
+- Jeux possédés non installés : bibliothèque du compte connecté au launcher (les extensions sont écartées).
+- L'ancien launcher Epic reste pris en charge.
+- Icône de l'intégration Epic trouvée aussi avec le nouveau launcher.
+
 ## PlayNow 2.0 bêta 2
 
 Corrections après un tour complet des intégrations et de l'application.

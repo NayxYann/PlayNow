@@ -449,6 +449,8 @@ fn windows_exes(source: Source, minecraft_dir: Option<&Path>) -> Vec<PathBuf> {
             .chain([pf86.join(r"Steam\steam.exe")])
             .collect(),
         Source::Epic => vec![
+            // Nouveau launcher Epic (2026), installé pour l'utilisateur.
+            local.join(r"Epic Games\Launcher\EpicGamesLauncher.exe"),
             pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"),
             pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe"),
             pf.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"),
