@@ -2,6 +2,24 @@
 
 pub mod vdf;
 
+// Les intégrations Windows sont compilées partout pour leurs tests (lecture des fichiers).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod battlenet;
+#[cfg_attr(windows, allow(dead_code))]
+mod bottles;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ea;
+mod executables;
+mod itch;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rockstar;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ubisoft;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod uninstall;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod xbox;
+
 // Epic n'est scanné que sous Windows, mais on le compile partout pour repérer les erreurs.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod epic;
@@ -53,6 +71,24 @@ pub fn scan_all(enabled: impl Fn(Source) -> bool, minecraft_dir: Option<PathBuf>
         if enabled(Source::Riot) {
             games.extend(riot::scan());
         }
+        if enabled(Source::BattleNet) {
+            games.extend(battlenet::scan());
+        }
+        if enabled(Source::Ea) {
+            games.extend(ea::scan());
+        }
+        if enabled(Source::Ubisoft) {
+            games.extend(ubisoft::scan());
+        }
+        if enabled(Source::Xbox) {
+            games.extend(xbox::scan());
+        }
+        if enabled(Source::Rockstar) {
+            games.extend(rockstar::scan());
+        }
+    }
+    if enabled(Source::Itch) {
+        games.extend(itch::scan());
     }
     if enabled(Source::Heroic) {
         games.extend(heroic::scan());
@@ -60,6 +96,10 @@ pub fn scan_all(enabled: impl Fn(Source) -> bool, minecraft_dir: Option<PathBuf>
     #[cfg(not(windows))]
     if enabled(Source::Lutris) {
         games.extend(lutris::scan());
+    }
+    #[cfg(not(windows))]
+    if enabled(Source::Bottles) {
+        games.extend(bottles::scan());
     }
     if enabled(Source::MultiMc) {
         games.extend(multimc::scan(minecraft_dir.as_deref()));

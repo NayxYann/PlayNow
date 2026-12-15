@@ -13,28 +13,53 @@ pub enum Source {
     Heroic,
     Lutris,
     Riot,
-    /// Instances Minecraft de MultiMC ou de Prism Launcher.
     MultiMc,
+    BattleNet,
+    Ea,
+    Ubisoft,
+    Xbox,
+    Rockstar,
+    Itch,
+    Bottles,
+    /// Jeux ajoutés à la main (n'importe quel programme).
+    Manual,
 }
 
 impl Source {
-    pub const ALL: [Source; 7] = [
+    /// Ordre par défaut (l'utilisateur peut le changer dans l'onglet Intégrations).
+    pub const ALL: [Source; 15] = [
         Source::Steam,
         Source::Epic,
         Source::Gog,
+        Source::BattleNet,
+        Source::Ea,
+        Source::Ubisoft,
+        Source::Xbox,
         Source::Riot,
+        Source::Rockstar,
+        Source::Itch,
         Source::Heroic,
         Source::Lutris,
+        Source::Bottles,
         Source::MultiMc,
+        Source::Manual,
     ];
 
     /// Launchers gérés sur ce système d'exploitation.
     pub fn available(self) -> bool {
         match self {
-            Source::Steam | Source::Heroic => true,
-            Source::Epic | Source::Gog | Source::Riot => cfg!(windows),
-            Source::MultiMc => true,
-            Source::Lutris => cfg!(target_os = "linux"),
+            Source::Steam | Source::Heroic | Source::MultiMc | Source::Itch | Source::Manual => {
+                true
+            }
+            Source::Epic
+            | Source::Gog
+            | Source::Riot
+            | Source::BattleNet
+            | Source::Ea
+            | Source::Ubisoft
+            | Source::Xbox
+            | Source::Rockstar => cfg!(windows),
+            Source::Lutris | Source::Bottles => cfg!(target_os = "linux"),
         }
     }
 
@@ -51,6 +76,22 @@ impl Source {
             Source::MultiMc => {
                 "Instances Minecraft de MultiMC ou de Prism Launcher : chaque instance devient un jeu."
             }
+            Source::BattleNet => {
+                "Jeux Blizzard et Activision installés avec Battle.net (Overwatch, Diablo, World of Warcraft, Call of Duty…)."
+            }
+            Source::Ea => "Jeux installés avec l'EA app (ex-Origin).",
+            Source::Ubisoft => "Jeux installés avec Ubisoft Connect.",
+            Source::Xbox => {
+                "Jeux PC Xbox et Game Pass installés depuis l'application Xbox ou le Microsoft Store."
+            }
+            Source::Rockstar => "Jeux installés avec le Rockstar Games Launcher.",
+            Source::Itch => {
+                "Jeux installés avec l'application itch (dossier d'installation par défaut)."
+            }
+            Source::Bottles => "Programmes Windows ajoutés dans tes bouteilles Bottles.",
+            Source::Manual => {
+                "Les jeux et programmes que tu ajoutes toi-même : n'importe quel exécutable, script ou émulateur."
+            }
         }
     }
 
@@ -63,23 +104,63 @@ impl Source {
             Source::Lutris => "Lutris",
             Source::Riot => "Riot Games",
             Source::MultiMc => "Minecraft",
+            Source::BattleNet => "Battle.net",
+            Source::Ea => "EA app",
+            Source::Ubisoft => "Ubisoft Connect",
+            Source::Xbox => "Xbox",
+            Source::Rockstar => "Rockstar Games",
+            Source::Itch => "itch.io",
+            Source::Bottles => "Bottles",
+            Source::Manual => "Ajoutés à la main",
+        }
+    }
+
+    /// Lettres de la vignette de l'intégration (pas de logos de marque).
+    pub fn monogram(self) -> &'static str {
+        match self {
+            Source::Steam => "S",
+            Source::Epic => "E",
+            Source::Gog => "G",
+            Source::Heroic => "H",
+            Source::Lutris => "L",
+            Source::Riot => "Ri",
+            Source::MultiMc => "MC",
+            Source::BattleNet => "B",
+            Source::Ea => "EA",
+            Source::Ubisoft => "U",
+            Source::Xbox => "X",
+            Source::Rockstar => "R",
+            Source::Itch => "io",
+            Source::Bottles => "Bo",
+            Source::Manual => "+",
         }
     }
 
     pub fn color(self) -> egui::Color32 {
+        let rgb = egui::Color32::from_rgb;
         match self {
-            Source::Steam => egui::Color32::from_rgb(102, 192, 244),
-            Source::Epic => egui::Color32::from_rgb(220, 220, 220),
-            Source::Gog => egui::Color32::from_rgb(180, 120, 240),
-            Source::Heroic => egui::Color32::from_rgb(255, 170, 60),
-            Source::Lutris => egui::Color32::from_rgb(255, 120, 80),
-            Source::Riot => egui::Color32::from_rgb(235, 60, 70),
-            Source::MultiMc => egui::Color32::from_rgb(110, 190, 80),
+            Source::Steam => rgb(102, 192, 244),
+            Source::Epic => rgb(200, 200, 200),
+            Source::Gog => rgb(180, 120, 240),
+            Source::Heroic => rgb(255, 170, 60),
+            Source::Lutris => rgb(255, 120, 80),
+            Source::Riot => rgb(235, 60, 70),
+            Source::MultiMc => rgb(110, 190, 80),
+            Source::BattleNet => rgb(20, 160, 255),
+            Source::Ea => rgb(255, 80, 90),
+            Source::Ubisoft => rgb(60, 130, 255),
+            Source::Xbox => rgb(60, 180, 60),
+            Source::Rockstar => rgb(250, 175, 25),
+            Source::Itch => rgb(250, 92, 92),
+            Source::Bottles => rgb(110, 160, 235),
+            Source::Manual => rgb(150, 155, 170),
         }
     }
 
     /// Noms des processus du launcher (comparaison insensible à la casse).
     /// Utilisé pour savoir s'il tournait déjà et pour le fermer après la partie.
+    /// `dossier/nom.exe` : ne compte que si le chemin du programme contient ce dossier
+    /// (pour les noms trop courants, comme `Launcher.exe`).
     pub fn launcher_processes(self) -> &'static [&'static str] {
         match self {
             Source::Steam => &["steam.exe", "steam"],
@@ -100,6 +181,16 @@ impl Source {
                 "prismlauncher.exe",
                 "prismlauncher",
             ],
+            Source::BattleNet => &["Battle.net.exe"],
+            Source::Ea => &["EADesktop.exe"],
+            Source::Ubisoft => &["UbisoftConnect.exe", "upc.exe", "UplayWebCore.exe"],
+            Source::Rockstar => &[
+                "rockstar games/launcher.exe",
+                "RockstarService.exe",
+                "SocialClubHelper.exe",
+            ],
+            // Lancés directement ou par le système : pas de launcher à fermer.
+            Source::Xbox | Source::Itch | Source::Bottles | Source::Manual => &[],
         }
     }
 }
@@ -174,6 +265,27 @@ fn yes() -> bool {
 }
 
 impl Game {
+    /// Nouveau jeu détecté, sans jaquette ni historique.
+    pub fn new(id: String, name: String, source: Source, launch: LaunchMethod) -> Self {
+        Game {
+            id,
+            name,
+            source,
+            launch,
+            install_dir: None,
+            steam_appid: None,
+            cover: None,
+            cover_custom: false,
+            last_played: None,
+            playtime_secs: 0,
+            companions: Vec::new(),
+            icon: None,
+            icon_custom: false,
+            icon_source: None,
+            cover_source: None,
+        }
+    }
+
     /// Texte de recherche des jaquettes : le nom du jeu, ou « Minecraft » pour une instance.
     pub fn cover_query(&self) -> String {
         match self.source {

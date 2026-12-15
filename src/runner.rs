@@ -425,17 +425,31 @@ fn norm(p: &str) -> String {
     if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
-fn is_launcher_process(name: &str, source: Source) -> bool {
-    source
-        .launcher_processes()
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(name))
+fn is_launcher_process(p: &sysinfo::Process, source: Source) -> bool {
+    matches_process(p, source.launcher_processes())
+}
+
+/// Le processus porte-t-il l'un de ces noms ? `dossier/nom.exe` : le nom doit correspondre
+/// et le chemin du programme contenir ce dossier (noms trop courants comme `Launcher.exe`).
+fn matches_process(p: &sysinfo::Process, names: &[&str]) -> bool {
+    let name = p.name().to_string_lossy();
+    names.iter().any(|entry| match entry.rsplit_once('/') {
+        Some((folder, file)) => {
+            file.eq_ignore_ascii_case(&name)
+                && p.exe().is_some_and(|exe| {
+                    norm(&exe.to_string_lossy())
+                        .to_lowercase()
+                        .contains(&folder.to_lowercase())
+                })
+        }
+        None => entry.eq_ignore_ascii_case(&name),
+    })
 }
 
 fn launcher_running(sys: &System, source: Source) -> bool {
     sys.processes().values().any(|p| {
         !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
-            && is_launcher_process(&p.name().to_string_lossy(), source)
+            && is_launcher_process(p, source)
     })
 }
 
@@ -455,7 +469,7 @@ fn game_running(sys: &System, dir: &Path, source: Source, ignored: &[String]) ->
     sys.processes().iter().any(|(pid, p)| {
         if Some(*pid) == me
             || matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
-            || is_launcher_process(&p.name().to_string_lossy(), source)
+            || is_launcher_process(p, source)
             || ignored
                 .iter()
                 .any(|n| n.eq_ignore_ascii_case(&p.name().to_string_lossy()))
@@ -550,8 +564,7 @@ fn kill_processes(names: &[&str]) {
     let Ok(mut sys) = System::new() else { return };
     refresh(&mut sys);
     for p in sys.processes().values() {
-        let n = p.name().to_string_lossy();
-        if names.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+        if matches_process(p, names) {
             p.kill();
         }
     }
