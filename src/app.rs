@@ -2800,6 +2800,26 @@ impl PlayNowApp {
             .color(p().muted),
         );
         ui.add_space(12.0);
+        let shown: Vec<Source> = self
+            .settings
+            .sources()
+            .into_iter()
+            .filter(|s| s.available())
+            .collect();
+        let active = shown
+            .iter()
+            .filter(|s| self.settings.integration(**s).enabled)
+            .count();
+        ui.label(
+            RichText::new(format!(
+                "{active} intégration(s) active(s) sur {} · {} jeu(x) dans la bibliothèque",
+                shown.len(),
+                self.games.len()
+            ))
+            .size(12.5)
+            .color(p().muted),
+        );
+        ui.add_space(8.0);
         let mut open = None;
         // Ordre affiché = ordre de la bibliothèque ; on le change en glissant les cartes.
         let order = self.settings.sources();
@@ -2838,6 +2858,8 @@ impl PlayNowApp {
                                     ui.label(fonts_label(source.label()));
                                     let status = if !integ.enabled {
                                         "Désactivée".to_string()
+                                    } else if count == 0 && source == Source::Manual {
+                                        "Aucun jeu ajouté".to_string()
                                     } else if count == 0 {
                                         "Aucun jeu trouvé".to_string()
                                     } else {
@@ -2948,7 +2970,14 @@ impl PlayNowApp {
                 let browse_w = 110.0;
                 let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
                     ui.horizontal(|ui| {
-                        ui.add_sized([LABEL_W, 28.0], egui::Label::new(label));
+                        ui.allocate_ui_with_layout(
+                            vec2(LABEL_W, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(LABEL_W);
+                                ui.label(label);
+                            },
+                        );
                         add(ui);
                     });
                 };
@@ -3004,27 +3033,30 @@ impl PlayNowApp {
                     ui.label(RichText::new(err).color(p().orange));
                 }
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.horizontal(|ui| {
+                    // Boutons alignés à droite, sous les champs.
+                    let gap = ui.spacing().item_spacing.x;
+                    ui.add_space((LABEL_W + FIELD_W + gap - (110.0 + 90.0 + gap)).max(0.0));
+                    if ui
+                        .add_sized([90.0, 30.0], egui::Button::new("Annuler"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
                     let label = if ed.id.is_some() {
                         "Enregistrer"
                     } else {
                         "Ajouter"
                     };
                     if ui
-                        .add(
+                        .add_sized(
+                            [110.0, 30.0],
                             egui::Button::new(RichText::new(label).color(p().on_accent))
-                                .fill(p().accent)
-                                .min_size(vec2(110.0, 30.0)),
+                                .fill(p().accent),
                         )
                         .clicked()
                     {
                         save = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Annuler").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
                     }
                 });
             });

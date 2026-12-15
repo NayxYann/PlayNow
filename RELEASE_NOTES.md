@@ -1,16 +1,32 @@
+## PlayNow 1.2
+
+### Nouvelles intégrations
+
+- **Battle.net** : jeux Blizzard et Activision (Overwatch, Diablo, World of Warcraft, Hearthstone, Call of Duty…), lancés par Battle.net.
+- **EA app** (ex-Origin), **Ubisoft Connect**, **Xbox / Microsoft Store** (jeux PC Xbox et Game Pass) et **Rockstar Games Launcher** (Windows).
+- **itch.io** (Windows et Linux) et **Bottles** (Linux).
+- **Jeux ajoutés à la main** : n'importe quel programme, script ou émulateur (avec arguments). Bouton *Ajouter un jeu* dans la bibliothèque, ou glisser un programme dessus ; clic droit pour le modifier ou le retirer.
+
+### Intégrations plus lisibles
+
+- Chaque intégration a sa vignette de couleur ; cartes plus compactes et résumé (intégrations actives, nombre de jeux).
+- Les intégrations sans jeux ou désactivées n'encombrent plus la barre latérale de la bibliothèque.
+
+### Téléchargement
+
+- **Windows (installeur)** : `PlayNow-Setup-1.2.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante ; tes jeux et réglages sont conservés.
+- **Windows (portable)** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe`.
+- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
+- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
+
+---
+
 ## PlayNow 1.1
 
 ### Nouveautés
 
 - **Ordre des intégrations** : dans l'onglet Intégrations, glisse une carte vers le haut ou le bas pour changer l'ordre des sources ; la bibliothèque (barre latérale et rangement des jeux) suit cet ordre.
 - **Démarrer caché dans la zone de notification** fonctionne enfin : au démarrage de la session, PlayNow reste dans la zone de notification au lieu d'ouvrir sa fenêtre (la fenêtre était réaffichée de force après sa première image).
-
-### Téléchargement
-
-- **Windows (installeur)** : `PlayNow-Setup-1.1.0.exe` → double-clic, puis Suivant. Il met à jour une installation existante ; tes jeux et réglages sont conservés.
-- **Windows (portable)** : `PlayNow-windows-x64.zip` → décompresser, lancer `playnow.exe`.
-- **Linux (AppImage)** : `PlayNow-x86_64.AppImage` → `chmod +x PlayNow-x86_64.AppImage`, puis double-clic.
-- **Linux (archive)** : `PlayNow-linux-x64.tar.gz` → décompresser, lancer `./playnow`.
 
 ---
 

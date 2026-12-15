@@ -2,7 +2,7 @@
 
 Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](https://github.com/JosefNemec/Playnite), mais réduit à l'essentiel :
 
-- **Une seule bibliothèque** pour tous tes jeux installés : Steam, Epic, GOG, Riot Games, Heroic, Lutris et les instances Minecraft de MultiMC / Prism Launcher.
+- **Une seule bibliothèque** pour tous tes jeux installés : Steam, Epic, GOG, Battle.net, EA app, Ubisoft Connect, Xbox, Riot Games, Rockstar, itch.io, Heroic, Lutris, Bottles, les instances Minecraft de MultiMC / Prism Launcher, et les jeux que tu ajoutes toi-même.
 - **Trois affichages**, comme dans l'explorateur de fichiers : grandes jaquettes, petites jaquettes, liste détaillée.
 - **Programmes associés** : lance un outil en même temps qu'un jeu (ex. Porofessor avec League of Legends) et ferme-le à la fin.
 - **Un clic sur la jaquette = le jeu démarre**, avec un bandeau qui montre où en est la partie.
@@ -26,8 +26,18 @@ Un lanceur de jeux **simple** pour Windows et Linux, inspiré de [Playnite](http
 | Lutris | — | ✅ (natif + Flatpak) | `lutris:rungameid/…` | processus `lutris` |
 | Riot Games | ✅ | — | `RiotClientServices.exe --launch-product=…` | client Riot |
 | Minecraft (MultiMC / Prism) | ✅ | ✅ (Prism natif + Flatpak, MultiMC) | `<launcher> -d <données> -l <instance>` | MultiMC / Prism |
+| Battle.net | ✅ | — | `Battle.net.exe --exec="launch <code>"` | `Battle.net.exe` |
+| EA app | ✅ | — | exécutable du jeu (`__Installer\installerdata.xml`) | `EADesktop.exe` |
+| Ubisoft Connect | ✅ | — | `uplay://launch/<id>/0` | Ubisoft Connect |
+| Xbox / Microsoft Store | ✅ | — | `shell:AppsFolder\<paquet>!<appli>` | — |
+| Rockstar Games | ✅ | — | `Launcher.exe -launchTitleInFolder "<dossier>"` | Rockstar Games Launcher |
+| itch.io | ✅ | ✅ | exécutable du jeu (dossier par défaut de l'appli itch) | — |
+| Bottles | — | ✅ (natif + Flatpak) | `bottles-cli run -b <bouteille> -p <programme>` | — |
+| Ajoutés à la main | ✅ | ✅ | le programme choisi, avec ses arguments | — |
 
-Toutes les intégrations sont **incluses et activées par défaut**. On désactive celles qu'on n'utilise pas dans *Intégrations → Vue d'ensemble*, avec un interrupteur par launcher.
+Toutes les intégrations sont **incluses et activées par défaut**. On désactive celles qu'on n'utilise pas dans *Intégrations → Vue d'ensemble*, avec un interrupteur par launcher, et on change leur ordre (celui de la bibliothèque) en glissant les cartes.
+
+**Ajouter un jeu à la main** : *Ajouter un jeu* dans la barre latérale de la bibliothèque, ou glisser un programme sur la bibliothèque. Nom, programme, arguments (ex. la ROM d'un émulateur) et dossier de travail ; clic droit sur le jeu pour le modifier ou le retirer.
 
 **Minecraft** : chaque instance de MultiMC ou de Prism Launcher devient un jeu. Prism installé normalement est trouvé tout seul. Sinon, comme dans Playnite, on indique le dossier du launcher dans *Intégrations → Minecraft* : on colle le chemin, ou on glisse le dossier dans la fenêtre. C'est indispensable pour MultiMC sous Windows, qui est portable. Les jaquettes des instances sont cherchées sous le nom « Minecraft ».
 
