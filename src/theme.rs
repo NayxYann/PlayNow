@@ -1,4 +1,4 @@
-//! Thèmes : un mode (clair, sombre, système) × une couleur (bleu, vert, rose, gris, Steam).
+//! Thèmes : un mode (clair, sombre, système) × une couleur (violet, bleu, vert, rose, gris…).
 //!
 //! La couleur ne change pas seulement l'accent : fonds, panneaux et cartes sont teintés,
 //! pour que toute l'application change d'ambiance. « Personnalisé » construit toute la
@@ -30,7 +30,9 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeColor {
+    /// Couleur du logo, thème par défaut.
     #[default]
+    Violet,
     Gris,
     Bleu,
     Vert,
@@ -43,16 +45,18 @@ pub enum ThemeColor {
 
 impl ThemeColor {
     /// Ordre d'affichage dans Apparence : le thème par défaut en premier.
-    pub const ALL: [ThemeColor; 5] = [
-        ThemeColor::Gris,
+    pub const ALL: [ThemeColor; 6] = [
+        ThemeColor::Violet,
         ThemeColor::Bleu,
         ThemeColor::Vert,
         ThemeColor::Rose,
+        ThemeColor::Gris,
         ThemeColor::Personnalise,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            ThemeColor::Violet => "Violet",
             ThemeColor::Bleu => "Bleu",
             ThemeColor::Vert => "Vert",
             ThemeColor::Rose => "Rose",
@@ -147,6 +151,24 @@ pub fn palette(color: ThemeColor, dark: bool, custom: Color32) -> Palette {
     };
 
     match (color, dark) {
+        (ThemeColor::Violet, true) => base_dark(
+            rgb(17, 14, 24),
+            rgb(24, 20, 34),
+            rgb(37, 31, 53),
+            rgb(30, 25, 43),
+            rgb(139, 99, 255),
+            rgb(41, 34, 58),
+            rgb(53, 44, 76),
+        ),
+        (ThemeColor::Violet, false) => base_light(
+            rgb(246, 243, 252),
+            rgb(236, 231, 248),
+            rgb(222, 214, 242),
+            rgb(255, 255, 255),
+            rgb(108, 62, 230),
+            rgb(230, 223, 246),
+            rgb(218, 208, 242),
+        ),
         (ThemeColor::Bleu, true) => base_dark(
             rgb(16, 18, 24),
             rgb(22, 25, 33),
@@ -338,7 +360,7 @@ pub fn p() -> Palette {
         .read()
         .ok()
         .and_then(|g| *g)
-        .unwrap_or_else(|| palette(ThemeColor::Gris, true, Color32::GRAY))
+        .unwrap_or_else(|| palette(ThemeColor::Violet, true, Color32::GRAY))
 }
 
 /// Le mode « Système » résolu en clair ou sombre.

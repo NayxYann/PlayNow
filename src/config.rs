@@ -210,7 +210,7 @@ impl Default for PorofessorSettings {
 }
 
 /// Version actuelle du format des réglages.
-const SETTINGS_VERSION: u32 = 5;
+const SETTINGS_VERSION: u32 = 6;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -228,7 +228,7 @@ impl Default for Settings {
             on_game_start: GameStartAction::Reduire,
             restore_on_game_end: true,
             theme_mode: ThemeMode::Systeme,
-            theme_color: ThemeColor::Gris,
+            theme_color: ThemeColor::Violet,
             custom_color: [138, 99, 255],
             view_mode: ViewMode::Grille,
             cover_format: CoverFormat::Portrait,
@@ -396,6 +396,12 @@ fn migrate(s: &mut Settings) {
     if s.version < 5 {
         // v1.3.1 : la croix réduit dans la zone de notification par défaut.
         s.close_to_tray = true;
+    }
+    if s.version < 6 {
+        // v1.3.4 : le violet du logo remplace le gris comme thème par défaut.
+        if s.theme_color == ThemeColor::Gris {
+            s.theme_color = ThemeColor::Violet;
+        }
     }
     s.version = SETTINGS_VERSION;
 }

@@ -130,7 +130,7 @@ fn on_plate(icon: &image::DynamicImage) -> image::DynamicImage {
 
 /// Enregistre l'icône préparée dans le cache.
 fn save(source: Source, tag: &str, img: &image::DynamicImage) -> Option<PathBuf> {
-    let path = cache_dir().join(format!("{source:?}-{tag}-v3.png").to_lowercase());
+    let path = cache_dir().join(format!("{source:?}-{tag}-v4.png").to_lowercase());
     let _ = std::fs::create_dir_all(cache_dir());
     finish(img).save(&path).ok()?;
     Some(path)
@@ -144,7 +144,7 @@ fn cache_dir() -> PathBuf {
 fn websites(source: Source) -> &'static [&'static str] {
     match source {
         Source::Steam => &["store.steampowered.com", "steamcommunity.com"],
-        Source::Epic => &["store.epicgames.com", "www.epicgames.com"],
+        Source::Epic => &["store.epicgames.com", "www.epicgames.com", "epicgames.com"],
         Source::Gog => &["www.gog.com"],
         Source::Heroic => &["heroicgameslauncher.com"],
         Source::Lutris => &["lutris.net"],
@@ -243,7 +243,7 @@ pub fn page_icons(site: &str, html: &str) -> (Vec<(u32, String)>, Option<String>
 /// Icône publiée par le site du launcher (service d'icônes de sites de Google, 128 px),
 /// gardée en cache : une seule requête par launcher.
 fn web_icon(agent: &ureq::Agent, source: Source) -> Option<PathBuf> {
-    let cache = cache_dir().join(format!("{source:?}-web-v3.png").to_lowercase());
+    let cache = cache_dir().join(format!("{source:?}-web-v4.png").to_lowercase());
     if cache.is_file() {
         return Some(cache);
     }
@@ -300,13 +300,23 @@ fn web_icon(agent: &ureq::Agent, source: Source) -> Option<PathBuf> {
             }
         }
     }
-    // 3. Service d'icônes de sites de Google.
-    let site = websites(source).first()?;
-    let img = image(&format!(
-        "https://www.google.com/s2/favicons?domain={site}&sz=256"
-    ))
-    .filter(|i| i.width() >= SHARP)?;
-    save(source, "web", &img)
+    // 3. Service d'icônes de sites de Google, pour chaque site ; à défaut d'une icône nette,
+    //    la plus grande trouvée (une petite icône vaut mieux que pas d'icône).
+    let mut best: Option<image::DynamicImage> = None;
+    for site in websites(source) {
+        let Some(img) = image(&format!(
+            "https://www.google.com/s2/favicons?domain={site}&sz=256"
+        )) else {
+            continue;
+        };
+        if img.width() >= SHARP {
+            return save(source, "web", &img);
+        }
+        if img.width() >= 16 && best.as_ref().is_none_or(|b| b.width() < img.width()) {
+            best = Some(img);
+        }
+    }
+    save(source, "web", &best?)
 }
 
 #[cfg(windows)]
@@ -322,26 +332,36 @@ fn find(source: Source, minecraft_dir: Option<&Path>, entries: &Entries) -> Opti
         candidates.extend(registry_icons(source, entries));
         #[cfg(not(windows))]
         let _ = entries;
-        let exe = candidates.into_iter().find(|p| p.is_file())?;
-        let cache = cache_dir().join(format!("{source:?}-local-v3.png").to_lowercase());
-        let fresh = |c: &Path| {
-            let (Ok(a), Ok(b)) = (c.metadata(), exe.metadata()) else {
-                return false;
+        let cache = cache_dir().join(format!("{source:?}-local-v4.png").to_lowercase());
+        let mut seen = std::collections::HashSet::new();
+        // Premier fichier dont on arrive vraiment à lire l'icône (un programme sans icône
+        // lisible ne doit pas empêcher d'essayer les suivants).
+        for exe in candidates.into_iter().filter(|p| p.is_file()) {
+            if !seen.insert(exe.clone()) {
+                continue;
+            }
+            let fresh = |c: &Path| {
+                let (Ok(a), Ok(b)) = (c.metadata(), exe.metadata()) else {
+                    return false;
+                };
+                matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if x >= y)
             };
-            matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if x >= y)
-        };
-        if !fresh(&cache) {
+            if fresh(&cache) {
+                return Some(cache);
+            }
             let is_exe = exe
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
             let img = if is_exe {
-                crate::exeicon::extract(&exe)?
+                crate::exeicon::extract(&exe)
             } else {
-                image::open(&exe).ok()?
+                image::open(&exe).ok()
             };
-            return save(source, "local", &img);
+            if let Some(path) = img.and_then(|img| save(source, "local", &img)) {
+                return Some(path);
+            }
         }
-        Some(cache)
+        None
     } else {
         let path = linux_icon(linux_names(source))?;
         save(source, "local", &image::open(&path).ok()?)
@@ -367,6 +387,18 @@ fn registry_names(source: Source) -> &'static [&'static str] {
     }
 }
 
+/// Nom affiché égal au nom cherché, ou suivi d'un numéro de version (« Heroic 2.18.1 »).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn name_matches(display: &str, name: &str) -> bool {
+    let (d, n) = (display.to_lowercase(), name.to_lowercase());
+    d == n
+        || d.strip_prefix(&n).is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with(|c: char| c.is_ascii_digit() || c == 'v' || c == '(')
+                && rest.len() < display.len()
+        })
+}
+
 /// Icônes déclarées par les launchers dans le registre (icône d'affichage, ou programme
 /// connu dans leur dossier d'installation).
 #[cfg(windows)]
@@ -374,7 +406,7 @@ fn registry_icons(source: Source, entries: &Entries) -> Vec<PathBuf> {
     let names = registry_names(source);
     let mut out = Vec::new();
     for e in entries {
-        if !names.iter().any(|n| e.name.eq_ignore_ascii_case(n)) {
+        if !names.iter().any(|n| name_matches(&e.name, n)) {
             continue;
         }
         out.extend(e.icon.clone());
@@ -420,12 +452,22 @@ fn windows_exes(source: Source, minecraft_dir: Option<&Path>) -> Vec<PathBuf> {
             pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"),
             pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe"),
             pf.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"),
+            pf.join(r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe"),
+            pf86.join(r"Epic Games\Launcher\Engine\Binaries\Win64\EpicGamesLauncher.exe"),
         ],
         Source::Gog => vec![
             pf86.join(r"GOG Galaxy\GalaxyClient.exe"),
             pf.join(r"GOG Galaxy\GalaxyClient.exe"),
         ],
-        Source::Heroic => vec![local.join(r"Programs\heroic\Heroic.exe")],
+        Source::Heroic => {
+            let home = env_dir("USERPROFILE").unwrap_or_default();
+            vec![
+                local.join(r"Programs\heroic\Heroic.exe"),
+                local.join(r"Programs\Heroic\Heroic.exe"),
+                pf.join(r"Heroic\Heroic.exe"),
+                home.join(r"scoop\apps\heroic\current\Heroic.exe"),
+            ]
+        }
         Source::Riot => vec![PathBuf::from(
             r"C:\Riot Games\Riot Client\RiotClientServices.exe",
         )],
@@ -576,5 +618,14 @@ mod tests {
         let out = finish(&image::DynamicImage::ImageRgba8(plein)).to_rgba8();
         assert_eq!(out.get_pixel(0, 0)[3], 0, "coin transparent");
         assert_eq!(out.get_pixel(50, 50)[3], 255);
+    }
+
+    #[test]
+    fn noms_avec_version() {
+        assert!(name_matches("Heroic 2.18.1", "Heroic"));
+        assert!(name_matches("heroic", "Heroic"));
+        assert!(name_matches("Epic Games Launcher", "Epic Games Launcher"));
+        assert!(!name_matches("Heroic Quest", "Heroic"));
+        assert!(!name_matches("EA SPORTS FC 25", "EA"));
     }
 }

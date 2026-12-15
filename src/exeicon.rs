@@ -20,8 +20,45 @@ pub fn extract(exe: &Path) -> Option<image::DynamicImage> {
         if let Ok(img) = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico) {
             return Some(img);
         }
+        // Icône que le décodeur ICO refuse en bloc (tailles mal déclarées, formats mêlés…) :
+        // on lit ses images une à une, de la plus grande à la plus petite.
+        let mut entries: Vec<_> = group.entries().iter().collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.bytes_in_resource()));
+        for e in entries {
+            let Ok(data) = group.image(e.nId) else {
+                continue;
+            };
+            if let Some(img) = single_image(data) {
+                return Some(img);
+            }
+        }
     }
     None
+}
+
+/// Une image d'icône seule : PNG, ou bitmap DIB remis dans un petit fichier ICO.
+fn single_image(data: &[u8]) -> Option<image::DynamicImage> {
+    if data.starts_with(b"\x89PNG") {
+        return image::load_from_memory_with_format(data, image::ImageFormat::Png).ok();
+    }
+    if data.len() < 16 {
+        return None;
+    }
+    let le = |o: usize| i32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
+    let (w, h2) = (le(4), le(8));
+    let h = h2.abs() / 2;
+    if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
+        return None;
+    }
+    let mut ico = Vec::with_capacity(22 + data.len());
+    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    ico.push((w % 256) as u8);
+    ico.push((h % 256) as u8);
+    ico.extend_from_slice(&[0, 0, 1, 0, 32, 0]);
+    ico.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(data);
+    image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).ok()
 }
 
 /// Mots qui désignent un exécutable annexe (installateur, rapport de plantage, anti-triche…).
@@ -123,5 +160,18 @@ mod tests {
         };
         let img = extract(Path::new(&path)).expect("icône introuvable");
         assert!(img.width() >= 32);
+    }
+
+    #[test]
+    fn image_d_icone_seule() {
+        // Une image ICO 32×32 : son contenu après l'en-tête (22 octets) est l'image seule.
+        let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 200, 30, 255]));
+        let mut ico = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut ico, image::ImageFormat::Ico)
+            .unwrap();
+        let data = &ico.get_ref()[22..];
+        let out = super::single_image(data).expect("image lue");
+        assert_eq!(out.width(), 32);
     }
 }

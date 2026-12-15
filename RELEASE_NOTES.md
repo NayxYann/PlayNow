@@ -1,3 +1,21 @@
+## PlayNow 1.3.4
+
+### Thème violet
+
+- Nouveau thème **Violet**, à la couleur du logo, appliqué **par défaut** à la place du gris (y compris pour ceux qui étaient restés sur le gris par défaut).
+- Ordre dans Apparence : Violet, Bleu, Vert, Rose, Gris, Personnalisé.
+
+### Icônes des intégrations
+
+- **Epic Games** et **Heroic** : l'icône est cherchée dans tous les emplacements connus, au lieu d'abandonner au premier programme dont l'icône ne se lit pas.
+- Lecture des icônes d'exécutable plus tolérante (images lues une à une si l'icône complète est refusée).
+- Heroic reconnu dans « Ajouter ou supprimer des programmes » même quand son nom contient sa version (« Heroic 2.x »).
+- Sans icône locale ni icône nette sur le site officiel, une icône plus petite est utilisée plutôt qu'aucune.
+
+### Actualiser
+
+- L'icône du bouton tourne exactement autour de son centre.
+
 ## PlayNow 1.3.3
 
 ### Nouveau logo
