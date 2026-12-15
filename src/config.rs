@@ -357,8 +357,22 @@ pub fn covers_dir() -> PathBuf {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
-    let text = std::fs::read_to_string(data_dir().join(name)).ok()?;
-    serde_json::from_str(&text).ok()
+    let path = data_dir().join(name);
+    let text = std::fs::read_to_string(&path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            // Fichier abîmé : on le met de côté avant qu'il soit remplacé, pour ne pas perdre
+            // définitivement les réglages ou l'historique de jeu.
+            let backup = path.with_extension(format!("abime-{}.json", crate::model::now_unix()));
+            let _ = std::fs::copy(&path, &backup);
+            log(format!(
+                "{name} illisible ({e}) : copie gardée dans {}",
+                backup.display()
+            ));
+            None
+        }
+    }
 }
 
 /// Écrit d'abord dans un fichier temporaire pour ne jamais laisser un JSON à moitié écrit.

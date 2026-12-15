@@ -29,6 +29,8 @@ fn product_code(uid: &str) -> Option<&'static str> {
         "fore" => "FORE",
         "auks" => "AUKS",
         "wlby" => "WLBY",
+        "lazarus" => "LAZR",
+        "rtro" => "RTRO",
         _ => return None,
     })
 }
@@ -50,13 +52,22 @@ fn client(entries: &[Entry]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Jeu Battle.net : son identifiant d'installation.
+/// Jeu Battle.net : son identifiant d'installation. L'application Battle.net elle-même
+/// s'inscrit de la même façon (`--uid=battle.net`) : ce n'est pas un jeu.
 fn uid(e: &Entry) -> Option<String> {
     let u = e.uninstall.to_lowercase();
     if !u.contains("blizzard uninstaller") && !u.contains("battle.net") {
         return None;
     }
-    uninstall::arg_value(&e.uninstall, "--uid=")
+    if e.name.eq_ignore_ascii_case("Battle.net") {
+        return None;
+    }
+    let uid = uninstall::arg_value(&e.uninstall, "--uid=")?;
+    let lower = uid.to_lowercase();
+    if lower == "battle.net" || lower == "bna" || lower.starts_with("battle.net") {
+        return None;
+    }
+    Some(uid)
 }
 
 #[cfg(windows)]
@@ -148,5 +159,20 @@ mod tests {
         }
         let g = games_from(&entries, None);
         assert!(matches!(&g[0].launch, LaunchMethod::Uri(u) if u == "battlenet://Pro"));
+    }
+
+    #[test]
+    fn l_application_battlenet_n_est_pas_un_jeu() {
+        let dir = std::env::temp_dir().join("playnow-bnet-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Battle.net Launcher.exe"), b"MZ").unwrap();
+        let entries = vec![Entry {
+            key: "Battle.net".into(),
+            name: "Battle.net".into(),
+            install_dir: Some(dir),
+            uninstall: r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --lang=frFR --uid=battle.net --displayname="Battle.net""#.into(),
+            ..Default::default()
+        }];
+        assert!(games_from(&entries, None).is_empty());
     }
 }

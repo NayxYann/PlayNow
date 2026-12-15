@@ -174,7 +174,123 @@ pub fn scan() -> Vec<Game> {
         }
     }
 
+    for root in config_roots() {
+        if root.is_dir() {
+            games.extend(scan_more(&root));
+        }
+    }
     games.sort_by(|a, b| a.id.cmp(&b.id));
     games.dedup_by(|a, b| a.id == b.id);
     games
+}
+
+/// Titres et jaquettes d'une bibliothèque en cache de Heroic (`library` ou `games`).
+fn cached_list(root: &Path, file: &str) -> Vec<Value> {
+    read_json(&root.join(file))
+        .and_then(|v| {
+            ["library", "games"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(Value::as_array).cloned())
+        })
+        .unwrap_or_default()
+}
+
+/// Jeux Amazon (Nile) installés et programmes ajoutés à la main dans Heroic.
+fn scan_more(root: &Path) -> Vec<Game> {
+    let mut games = Vec::new();
+    // Amazon : [ { "id": …, "path": … } ], titres dans le cache de la bibliothèque.
+    if let Some(Value::Array(list)) = read_json(&root.join("nile_config/nile/installed.json")) {
+        let library = cached_list(root, "store_cache/nile_library.json");
+        for item in list {
+            let Some(app) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let info = library
+                .iter()
+                .find(|g| g.get("app_name").and_then(Value::as_str) == Some(app));
+            let install = item.get("path").and_then(Value::as_str).map(PathBuf::from);
+            let title = info
+                .and_then(|g| g.get("title").and_then(Value::as_str))
+                .map(str::to_string)
+                .or_else(|| {
+                    install
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| app.to_string());
+            let mut game = make_game(app, "nile", title, install);
+            game.cover_url = info
+                .and_then(|g| g.get("art_cover").and_then(Value::as_str))
+                .filter(|u| u.starts_with("http"))
+                .map(str::to_string);
+            games.push(game);
+        }
+    }
+    // Programmes ajoutés à la main dans Heroic (« sideload »).
+    for g in cached_list(root, "sideload_apps/library.json") {
+        if g.get("is_installed").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let (Some(app), Some(title)) = (
+            g.get("app_name").and_then(Value::as_str),
+            g.get("title").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let exe = g
+            .pointer("/install/executable")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        let mut game = make_game(
+            app,
+            "sideload",
+            title.to_string(),
+            exe.as_ref().and_then(|e| e.parent().map(Path::to_path_buf)),
+        );
+        game.icon_source = exe.filter(|e| e.is_file());
+        game.cover_url = ["art_cover", "art_square"]
+            .iter()
+            .find_map(|k| g.get(*k).and_then(Value::as_str))
+            .filter(|u| u.starts_with("http"))
+            .map(str::to_string);
+        games.push(game);
+    }
+    games
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amazon_et_programmes_ajoutes() {
+        let root = std::env::temp_dir().join("playnow-heroic-more");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nile_config/nile")).unwrap();
+        std::fs::create_dir_all(root.join("store_cache")).unwrap();
+        std::fs::create_dir_all(root.join("sideload_apps")).unwrap();
+        std::fs::write(
+            root.join("nile_config/nile/installed.json"),
+            r#"[{"id":"amzn1.adg.product.x","version":"1","path":"/jeux/Fallout 3"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("store_cache/nile_library.json"),
+            r#"{"library":[{"app_name":"amzn1.adg.product.x","title":"Fallout 3: GOTY","art_cover":"https://cdn/f3.jpg"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sideload_apps/library.json"),
+            r#"{"games":[{"app_name":"abc","title":"Mon émulateur","runner":"sideload","is_installed":true,"install":{"executable":"/opt/emu/emu"}}]}"#,
+        )
+        .unwrap();
+        let g = scan_more(&root);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].id, "heroic-nile:amzn1.adg.product.x");
+        assert_eq!(g[0].name, "Fallout 3: GOTY");
+        assert_eq!(g[1].id, "heroic-sideload:abc");
+        assert!(matches!(&g[1].launch, LaunchMethod::Uri(u)
+            if u == "heroic://launch?appName=abc&runner=sideload"));
+    }
 }

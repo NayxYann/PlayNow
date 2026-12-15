@@ -275,7 +275,13 @@ fn itch_local(db: &Path, with_app: bool) -> Vec<Game> {
 fn itch_api(key: &str, with_app: bool) -> Vec<Game> {
     let agent = crate::covers::make_agent();
     let mut games = Vec::new();
+    // Une minute au plus : la recherche des jeux ne doit pas rester bloquée.
+    let begin = std::time::Instant::now();
     for page in 1..=100 {
+        if begin.elapsed() > std::time::Duration::from_secs(60) {
+            crate::config::log("Jeux possédés itch.io : trop long, liste incomplète");
+            break;
+        }
         let url = format!("https://itch.io/api/1/{key}/my-owned-keys?page={page}");
         let v: Value = match agent.get(&url).call() {
             Ok(mut r) => match r.body_mut().read_json() {

@@ -1,3 +1,34 @@
+## PlayNow 2.0 bêta 2
+
+Corrections après un tour complet des intégrations et de l'application.
+
+### Battle.net
+
+- L'application Battle.net n'apparaît plus comme un jeu.
+- Si Battle.net est fermé, PlayNow l'ouvre d'abord, attend qu'il soit prêt, puis demande le jeu (avant, il ouvrait parfois seulement la page du jeu).
+- Commande de lancement transmise exactement comme Battle.net l'attend (`--exec="launch …"`).
+- Codes de lancement ajoutés : Call of Duty: Modern Warfare 2 Campaign Remastered, Blizzard Arcade Collection.
+
+### Intégrations
+
+- Heroic : jeux Amazon installés et programmes ajoutés à la main dans Heroic détectés.
+- Steam : outils écartés (anciens Proton, Steamworks SDK, serveurs dédiés, bandes-son).
+
+### Sécurité et blocages
+
+- Un launcher n'est plus fermé à la fin d'une partie si un autre de ses jeux tourne encore, même lancé en dehors de PlayNow (avant, fermer Steam pouvait couper l'autre jeu).
+- Lutris et PowerShell (Xbox) ne peuvent plus bloquer la recherche des jeux : abandon au bout de 30 s / 60 s.
+- Recherche des jeux interrompue par une erreur : message clair, bibliothèque inchangée, bouton Actualiser débloqué.
+- Suivi d'une partie qui plante : la partie se termine proprement au lieu de rester « en cours ».
+- Recherche de jaquette qui plante : les autres continuent (plus de jaquettes « en recherche » pour toujours).
+- Réglages ou bibliothèque illisibles : copie de sauvegarde gardée avant d'être remplacés (l'historique de jeu n'est plus perdu).
+- Vérification SteamGridDB interrompue : message au lieu d'une attente sans fin.
+- itch.io : une minute au plus pour lister les jeux possédés.
+
+### Divers
+
+- Boutons « Ouvrir le dossier » et « Ouvrir le journal » avec les icônes de l'application ; texte de la page Jaquettes à jour (SteamGridDB).
+
 ## PlayNow 2.0 bêta 1
 
 Pré-version pour tester les **jeux possédés non installés**. Elle n'est pas proposée comme mise à jour normale.

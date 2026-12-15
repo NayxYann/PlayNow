@@ -170,12 +170,35 @@ pub fn make_agent() -> ureq::Agent {
 fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egui::Context) {
     let agent = make_agent();
     for job in rx {
-        let res = match job {
+        let (game_id, kind) = match &job {
+            CoverJob::Auto { game_id, kind, .. }
+            | CoverJob::Apply { game_id, kind, .. }
+            | CoverJob::Gallery { game_id, kind, .. } => (game_id.clone(), *kind),
+        };
+        // Une image qui fait planter le décodage ne doit pas arrêter toutes les recherches
+        // (sinon les autres jaquettes resteraient « en recherche » pour toujours).
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&agent, job)))
+            .unwrap_or_else(|_| {
+                crate::config::log(format!("jaquette de {game_id} : erreur interne"));
+                CoverResult::Error {
+                    game_id,
+                    kind,
+                    message: "erreur interne pendant la recherche d'image".into(),
+                }
+            });
+        let _ = results.send(res);
+        ctx.request_repaint();
+    }
+}
+
+fn process(agent: &ureq::Agent, job: CoverJob) -> CoverResult {
+    {
+        match job {
             CoverJob::Auto {
                 game_id,
                 kind,
                 info,
-            } => match auto(&agent, &game_id, kind, &info) {
+            } => match auto(agent, &game_id, kind, &info) {
                 Some(path) => CoverResult::Applied {
                     game_id,
                     kind,
@@ -188,7 +211,7 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
                 game_id,
                 kind,
                 source,
-            } => match fetch(&agent, &source, &game_id, kind, None) {
+            } => match fetch(agent, &source, &game_id, kind, None) {
                 Ok(path) => CoverResult::Applied {
                     game_id,
                     kind,
@@ -207,17 +230,15 @@ fn worker(rx: Receiver<CoverJob>, results: Sender<CoverResult>, ctx: eframe::egu
                 info,
             } => {
                 let key = info.sgdb_key.clone().unwrap_or_default();
-                let images = crate::sgdb::find_game(&agent, &key, &info.name, info.steam_appid)
-                    .and_then(|g| crate::sgdb::images(&agent, &key, g, kind, info.format));
+                let images = crate::sgdb::find_game(agent, &key, &info.name, info.steam_appid)
+                    .and_then(|g| crate::sgdb::images(agent, &key, g, kind, info.format));
                 CoverResult::Gallery {
                     game_id,
                     kind,
                     images,
                 }
             }
-        };
-        let _ = results.send(res);
-        ctx.request_repaint();
+        }
     }
 }
 

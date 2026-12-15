@@ -836,10 +836,27 @@ impl PlayNowApp {
     fn poll_background(&mut self) {
         self.textures.borrow_mut().poll();
 
+        // Recherche interrompue par une erreur : on garde la bibliothèque telle quelle et on
+        // débloque le bouton Actualiser.
+        let scanned = match &self.scan_rx {
+            Some(rx) => match rx.try_recv() {
+                Ok(fresh) => Some(fresh),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.scan_rx = None;
+                    config::log("recherche des jeux interrompue par une erreur");
+                    self.notify(
+                        NoticeKind::Error,
+                        "La recherche des jeux a échoué (détails dans le journal, Paramètres → \
+                         À propos). La bibliothèque n'a pas été modifiée.",
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         // Résultat du scan.
-        if let Some(rx) = &self.scan_rx
-            && let Ok(fresh) = rx.try_recv()
-        {
+        if let Some(fresh) = scanned {
             self.scan_rx = None;
             // Une intégration a pu être désactivée pendant la recherche (page d'accueil).
             let fresh: Vec<Game> = fresh
@@ -866,9 +883,19 @@ impl PlayNowApp {
             }
         }
 
-        if let Some(rx) = &self.sgdb_rx
-            && let Ok((key, result)) = rx.try_recv()
-        {
+        let checked = match &self.sgdb_rx {
+            Some(rx) => match rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.sgdb_rx = None;
+                    self.sgdb_status = Some(Err("vérification interrompue, réessaie".into()));
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some((key, result)) = checked {
             self.sgdb_rx = None;
             if key == self.settings.sgdb_key.trim() {
                 let ok = result.is_ok();
@@ -1001,7 +1028,7 @@ impl PlayNowApp {
                             KeepReason::NotRunning => String::new(),
                             KeepReason::UserChoice => format!("{launcher} reste ouvert."),
                             KeepReason::OtherGame => format!(
-                                "{launcher} reste ouvert : un autre jeu {launcher} est lancé."
+                                "{launcher} reste ouvert : un autre jeu {launcher} est en cours."
                             ),
                         };
                         self.notify(
@@ -1231,6 +1258,14 @@ impl PlayNowApp {
                     close_launcher: integ.close_launcher,
                     close_delay_secs: integ.close_delay_secs,
                     only_if_started_by_us: integ.only_if_started_by_us,
+                    // Autres jeux du même launcher : s'il y en a un d'ouvert (même lancé
+                    // hors de PlayNow), on ne ferme pas le launcher.
+                    siblings: self
+                        .games
+                        .iter()
+                        .filter(|g| g.source == game.source && g.id != game.id && g.installed)
+                        .filter_map(|g| g.install_dir.clone())
+                        .collect(),
                 };
                 let control = Arc::new(Control::default());
                 self.sessions.insert(
@@ -3293,7 +3328,9 @@ impl PlayNowApp {
                         "Sans clé ni compte, uniquement des images officielles. Jaquette : image fournie \
                          par le launcher, cache du client Steam (sur ton disque), puis images officielles \
                          de Steam (aussi pour les jeux Epic, GOG… présents sur Steam). Icône : fichier du \
-                         launcher, icône de l'exécutable du jeu, puis icône Steam.",
+                         launcher, icône de l'exécutable du jeu, puis icône Steam. Avec une clé \
+                         SteamGridDB (Paramètres → Apparence), les jeux sans image officielle \
+                         reçoivent aussi une jaquette de SteamGridDB.",
                     );
                 });
                 group(ui, "Actions", |ui| {
@@ -3339,11 +3376,11 @@ impl PlayNowApp {
                             .color(p().muted),
                     );
                     ui.horizontal(|ui| {
-                        if ui.button("📁 Ouvrir le dossier").clicked() {
+                        if ui.button(format!("{}  Ouvrir le dossier", icons::FOLDER)).clicked() {
                             let _ = open::that_detached(config::data_dir());
                         }
                         if ui
-                            .button("📄 Ouvrir le journal")
+                            .button(format!("{}  Ouvrir le journal", icons::FILE))
                             .on_hover_text(
                                 "Détail des lancements (jeu repéré, launcher fermé…) et des jaquettes introuvables.",
                             )

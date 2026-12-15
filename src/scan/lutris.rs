@@ -3,7 +3,7 @@
 use crate::model::{Game, LaunchMethod, Source};
 use serde::Deserialize;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[derive(Deserialize)]
 pub(super) struct Entry {
@@ -16,15 +16,12 @@ pub(super) struct Entry {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let (status, stdout) = super::output_timeout(cmd, std::time::Duration::from_secs(30))?;
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+        .then(|| String::from_utf8_lossy(&stdout).to_string())
 }
 
 /// Où Lutris range les icônes et les jaquettes de ses jeux (relatif à ~/.local/share ou ~/.cache).

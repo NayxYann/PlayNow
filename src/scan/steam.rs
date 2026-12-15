@@ -16,6 +16,11 @@ const IGNORED_APPIDS: &[u32] = &[
     1826330, // Proton EasyAntiCheat Runtime
     1161040, // Proton BattlEye Runtime
     250820,  // SteamVR
+    1007,    // Steamworks SDK Redist
+    1245040, // Proton 5.0
+    1580130, // Proton 6.3
+    2348590, // Proton 8.0
+    2805730, // Proton 9.0
 ];
 
 fn is_tool(appid: u32, name: &str) -> bool {
@@ -24,6 +29,11 @@ fn is_tool(appid: u32, name: &str) -> bool {
         || n.starts_with("proton ")
         || n.starts_with("steam linux runtime")
         || n.contains("steamworks common")
+        || n.contains("steamworks sdk")
+        || n.ends_with("dedicated server")
+        || n.ends_with(" soundtrack")
+        || n.ends_with(" - soundtrack")
+        || n.ends_with(" ost")
 }
 
 /// Dossiers d'installation possibles de Steam sur ce système.

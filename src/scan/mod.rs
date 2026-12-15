@@ -52,6 +52,50 @@ mod steam;
 use crate::model::{Game, Source};
 use std::path::PathBuf;
 
+/// Sortie standard d'une commande, abandonnée au bout de `timeout` : un programme qui ne
+/// répond pas (Lutris qui ouvre une fenêtre, PowerShell bloqué…) ne doit pas bloquer la
+/// recherche des jeux, ni le bouton Actualiser.
+pub(crate) fn output_timeout(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let name = format!("{:?}", cmd.get_program());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let end = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break status;
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::config::log(format!(
+                "{name} ne répond pas : abandonné après {timeout:?}"
+            ));
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    // Un programme lancé par la commande peut garder la sortie ouverte : on n'attend pas plus.
+    let left = end.saturating_duration_since(std::time::Instant::now());
+    let stdout = rx
+        .recv_timeout(left.max(std::time::Duration::from_secs(2)))
+        .ok()?;
+    Some((status, stdout))
+}
+
 /// Dossiers Steam existants (bibliothèque locale des jaquettes, registre…).
 pub fn steam_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -209,6 +253,22 @@ mod tests {
         assert!(split_args("   ").is_empty());
         let args = split_args(r#"-rom "C:\Jeux\Mon jeu.iso""#);
         assert_eq!(split_args(&join_args(&args)), args);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commande_qui_ne_repond_pas() {
+        use std::time::{Duration, Instant};
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo bonjour"]);
+        let (status, out) = output_timeout(cmd, Duration::from_secs(5)).unwrap();
+        assert!(status.success());
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "bonjour");
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let begin = Instant::now();
+        assert!(output_timeout(cmd, Duration::from_millis(500)).is_none());
+        assert!(begin.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

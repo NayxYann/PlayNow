@@ -131,6 +131,8 @@ pub struct RunOptions {
     pub close_launcher: bool,
     pub close_delay_secs: u32,
     pub only_if_started_by_us: bool,
+    /// Dossiers des autres jeux du même launcher.
+    pub siblings: Vec<std::path::PathBuf>,
 }
 
 /// Démarre le jeu dans un thread et envoie les événements à l'interface.
@@ -142,188 +144,266 @@ pub fn launch(
     ctx: eframe::egui::Context,
 ) {
     std::thread::spawn(move || {
-        let id = game.id.clone();
-        let log = |msg: String| config::log(format!("[{}] {msg}", game.name));
-        let send = |e: RunEvent| {
-            let _ = tx.send(e);
-            ctx.request_repaint();
-        };
-        let finish = |outcome: Outcome, message: Option<String>| {
+        // Filet de sécurité : si le suivi plante, la session se termine quand même (sinon
+        // elle resterait « en cours » pour toujours dans l'interface).
+        let (fail_tx, fail_id, fail_ctx) = (tx.clone(), game.id.clone(), ctx.clone());
+        let run = std::panic::AssertUnwindSafe(move || {
+            let id = game.id.clone();
+            let log = |msg: String| config::log(format!("[{}] {msg}", game.name));
+            let send = |e: RunEvent| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            let finish = |outcome: Outcome, message: Option<String>| {
+                log(format!(
+                    "fin : {outcome:?}{}",
+                    message
+                        .as_ref()
+                        .map(|m| format!(" ({m})"))
+                        .unwrap_or_default()
+                ));
+                send(RunEvent::Finished {
+                    id: id.clone(),
+                    outcome,
+                    message,
+                });
+            };
+            let stopped = || control.stop.load(Ordering::Relaxed);
+
+            // Ce jeu compte comme actif jusqu'à sa fermeture : pendant ce temps, aucune autre
+            // session ne fermera son launcher.
+            let active = ActiveGuard::new(game.source);
+
+            let mut sys = match System::new() {
+                Ok(sys) => sys,
+                Err(e) => {
+                    // Sans suivi des processus, on peut quand même lancer le jeu.
+                    let r = start(&game.launch);
+                    return finish(
+                        if r.is_ok() {
+                            Outcome::NotDetected
+                        } else {
+                            Outcome::Failed
+                        },
+                        Some(r.err().unwrap_or(format!("suivi impossible : {e}"))),
+                    );
+                }
+            };
+            refresh(&mut sys);
+            let launcher_was_running = launcher_running(&sys, game.source);
             log(format!(
-                "fin : {outcome:?}{}",
-                message
-                    .as_ref()
-                    .map(|m| format!(" ({m})"))
-                    .unwrap_or_default()
+                "lancement ({:?}), dossier {:?}, {} déjà ouvert : {launcher_was_running}",
+                game.launch,
+                game.install_dir,
+                game.source.label()
             ));
-            send(RunEvent::Finished {
-                id: id.clone(),
-                outcome,
-                message,
-            });
-        };
-        let stopped = || control.stop.load(Ordering::Relaxed);
 
-        // Ce jeu compte comme actif jusqu'à sa fermeture : pendant ce temps, aucune autre
-        // session ne fermera son launcher.
-        let active = ActiveGuard::new(game.source);
+            // Battle.net démarré « à froid » ignore souvent la demande de lancement (il ouvre
+            // juste la page du jeu) : on l'ouvre d'abord, on attend qu'il soit prêt, puis on
+            // demande le jeu.
+            if game.source == Source::BattleNet
+                && !launcher_was_running
+                && let LaunchMethod::Exe { path, args, .. } = &game.launch
+                && args.iter().any(|a| a.starts_with("--exec="))
+            {
+                log("Battle.net fermé : ouverture avant le lancement du jeu".into());
+                let client = LaunchMethod::Exe {
+                    path: path.clone(),
+                    args: Vec::new(),
+                    cwd: path.parent().map(Path::to_path_buf),
+                };
+                if let Err(message) = start(&client) {
+                    return finish(Outcome::Failed, Some(message));
+                }
+                send(RunEvent::Waiting(id.clone()));
+                let begin = Instant::now();
+                while begin.elapsed() < Duration::from_secs(60) && !stopped() {
+                    sleep_unless(Duration::from_secs(1), &stopped);
+                    refresh(&mut sys);
+                    if launcher_running(&sys, Source::BattleNet) {
+                        break;
+                    }
+                }
+                // Le temps que Battle.net se connecte au compte.
+                sleep_unless(Duration::from_secs(8), &stopped);
+                if stopped() {
+                    return finish(Outcome::Stopped, None);
+                }
+            }
 
-        let mut sys = match System::new() {
-            Ok(sys) => sys,
-            Err(e) => {
-                // Sans suivi des processus, on peut quand même lancer le jeu.
-                let r = start(&game.launch);
+            if let Err(message) = start(&game.launch) {
+                return finish(Outcome::Failed, Some(message));
+            }
+            send(RunEvent::Waiting(id.clone()));
+            // Programmes associés (ex. Porofessor avec League of Legends).
+            let to_close = start_companions(&game, &sys);
+
+            let dir = game.install_dir.clone().filter(|d| d.is_dir());
+            if dir.is_none() && game.steam_appid.is_none() {
                 return finish(
-                    if r.is_ok() {
-                        Outcome::NotDetected
-                    } else {
-                        Outcome::Failed
-                    },
-                    Some(r.err().unwrap_or(format!("suivi impossible : {e}"))),
+                    Outcome::NotDetected,
+                    Some("dossier d'installation inconnu".into()),
                 );
             }
-        };
-        refresh(&mut sys);
-        let launcher_was_running = launcher_running(&sys, game.source);
-        log(format!(
-            "lancement ({:?}), dossier {:?}, {} déjà ouvert : {launcher_was_running}",
-            game.launch,
-            game.install_dir,
-            game.source.label()
-        ));
+            // Les programmes associés ne comptent pas comme « le jeu », même s'ils sont dans son dossier.
+            let ignored: Vec<String> = game
+                .companions
+                .iter()
+                .filter_map(|c| c.path.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .collect();
+            let is_running = |sys: &System| -> Option<&'static str> {
+                if let Some(dir) = &dir
+                    && game_running(sys, dir, game.source, &ignored)
+                {
+                    return Some("processus");
+                }
+                // On ne croit Steam que s'il tourne (sa valeur peut rester après un plantage).
+                if game.steam_appid.is_some()
+                    && steam_running_appid() == game.steam_appid
+                    && launcher_running(sys, Source::Steam)
+                {
+                    return Some("Steam");
+                }
+                None
+            };
 
-        if let Err(message) = start(&game.launch) {
-            return finish(Outcome::Failed, Some(message));
-        }
-        send(RunEvent::Waiting(id.clone()));
-        // Programmes associés (ex. Porofessor avec League of Legends).
-        let to_close = start_companions(&game, &sys);
-
-        let dir = game.install_dir.clone().filter(|d| d.is_dir());
-        if dir.is_none() && game.steam_appid.is_none() {
-            return finish(
-                Outcome::NotDetected,
-                Some("dossier d'installation inconnu".into()),
-            );
-        }
-        // Les programmes associés ne comptent pas comme « le jeu », même s'ils sont dans son dossier.
-        let ignored: Vec<String> = game
-            .companions
-            .iter()
-            .filter_map(|c| c.path.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .collect();
-        let is_running = |sys: &System| -> Option<&'static str> {
-            if let Some(dir) = &dir
-                && game_running(sys, dir, game.source, &ignored)
-            {
-                return Some("processus");
+            // Attente de l'apparition du jeu.
+            let begin = Instant::now();
+            loop {
+                sleep_unless(POLL, &stopped);
+                if stopped() {
+                    return finish(Outcome::Stopped, None);
+                }
+                refresh(&mut sys);
+                if let Some(how) = is_running(&sys) {
+                    log(format!(
+                        "jeu repéré ({how}) après {} s",
+                        begin.elapsed().as_secs()
+                    ));
+                    break;
+                }
+                if begin.elapsed() > DETECT_TIMEOUT {
+                    return finish(Outcome::NotDetected, None);
+                }
             }
-            // On ne croit Steam que s'il tourne (sa valeur peut rester après un plantage).
-            if game.steam_appid.is_some()
-                && steam_running_appid() == game.steam_appid
-                && launcher_running(sys, Source::Steam)
-            {
-                return Some("Steam");
-            }
-            None
-        };
+            send(RunEvent::Playing(id.clone()));
+            let started = Instant::now();
 
-        // Attente de l'apparition du jeu.
-        let begin = Instant::now();
-        loop {
-            sleep_unless(POLL, &stopped);
-            if stopped() {
-                return finish(Outcome::Stopped, None);
+            // Attente de la fin de partie.
+            let mut gone = 0;
+            while gone < GONE_POLLS {
+                sleep_unless(POLL, &stopped);
+                if stopped() {
+                    let seconds = started.elapsed().as_secs();
+                    send(RunEvent::Ended {
+                        id: id.clone(),
+                        seconds,
+                    });
+                    return finish(Outcome::Stopped, None);
+                }
+                refresh(&mut sys);
+                if is_running(&sys).is_some() {
+                    gone = 0;
+                } else {
+                    gone += 1;
+                }
+            }
+            // On retire la marge de détection de fin.
+            let seconds = started
+                .elapsed()
+                .saturating_sub(POLL * GONE_POLLS)
+                .as_secs();
+            log(format!("jeu fermé après {seconds} s de jeu"));
+            drop(active);
+            send(RunEvent::Ended {
+                id: id.clone(),
+                seconds,
+            });
+            if !to_close.is_empty() {
+                log(format!("fermeture des programmes associés : {to_close:?}"));
+                let names: Vec<&str> = to_close.iter().map(String::as_str).collect();
+                kill_processes(&names);
+            }
+
+            // Fermeture du launcher.
+            if !opts.close_launcher {
+                return finish(Outcome::LauncherKept(KeepReason::Disabled), None);
+            }
+            if opts.only_if_started_by_us && launcher_was_running {
+                return finish(Outcome::LauncherKept(KeepReason::AlreadyOpen), None);
+            }
+            let other_game = || active_games(game.source) > 0;
+            if other_game() {
+                return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
             }
             refresh(&mut sys);
-            if let Some(how) = is_running(&sys) {
-                log(format!(
-                    "jeu repéré ({how}) après {} s",
-                    begin.elapsed().as_secs()
-                ));
-                break;
+            if let Some(why) = other_game_running(&sys, &game, &opts.siblings) {
+                log(format!("launcher gardé : {why}"));
+                return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
             }
-            if begin.elapsed() > DETECT_TIMEOUT {
-                return finish(Outcome::NotDetected, None);
+            if !launcher_running(&sys, game.source) {
+                return finish(Outcome::LauncherKept(KeepReason::NotRunning), None);
             }
-        }
-        send(RunEvent::Playing(id.clone()));
-        let started = Instant::now();
-
-        // Attente de la fin de partie.
-        let mut gone = 0;
-        while gone < GONE_POLLS {
-            sleep_unless(POLL, &stopped);
-            if stopped() {
-                let seconds = started.elapsed().as_secs();
-                send(RunEvent::Ended {
-                    id: id.clone(),
-                    seconds,
-                });
-                return finish(Outcome::Stopped, None);
+            send(RunEvent::Closing {
+                id: id.clone(),
+                delay: opts.close_delay_secs,
+            });
+            let keep = || control.keep_launcher.load(Ordering::Relaxed) || stopped();
+            let now = || control.close_now.load(Ordering::Relaxed);
+            sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &|| {
+                keep() || now() || other_game()
+            });
+            // Un autre jeu du même launcher a été lancé pendant le compte à rebours.
+            if other_game() {
+                return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
+            }
+            if keep() {
+                return finish(Outcome::LauncherKept(KeepReason::UserChoice), None);
             }
             refresh(&mut sys);
-            if is_running(&sys).is_some() {
-                gone = 0;
+            if let Some(why) = other_game_running(&sys, &game, &opts.siblings) {
+                log(format!("launcher gardé : {why}"));
+                return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
+            }
+            if close_launcher(game.source) {
+                finish(Outcome::LauncherClosed, None)
             } else {
-                gone += 1;
+                finish(Outcome::CloseFailed, None)
             }
-        }
-        // On retire la marge de détection de fin.
-        let seconds = started
-            .elapsed()
-            .saturating_sub(POLL * GONE_POLLS)
-            .as_secs();
-        log(format!("jeu fermé après {seconds} s de jeu"));
-        drop(active);
-        send(RunEvent::Ended {
-            id: id.clone(),
-            seconds,
         });
-        if !to_close.is_empty() {
-            log(format!("fermeture des programmes associés : {to_close:?}"));
-            let names: Vec<&str> = to_close.iter().map(String::as_str).collect();
-            kill_processes(&names);
-        }
-
-        // Fermeture du launcher.
-        if !opts.close_launcher {
-            return finish(Outcome::LauncherKept(KeepReason::Disabled), None);
-        }
-        if opts.only_if_started_by_us && launcher_was_running {
-            return finish(Outcome::LauncherKept(KeepReason::AlreadyOpen), None);
-        }
-        let other_game = || active_games(game.source) > 0;
-        if other_game() {
-            return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
-        }
-        refresh(&mut sys);
-        if !launcher_running(&sys, game.source) {
-            return finish(Outcome::LauncherKept(KeepReason::NotRunning), None);
-        }
-        send(RunEvent::Closing {
-            id: id.clone(),
-            delay: opts.close_delay_secs,
-        });
-        let keep = || control.keep_launcher.load(Ordering::Relaxed) || stopped();
-        let now = || control.close_now.load(Ordering::Relaxed);
-        sleep_unless(Duration::from_secs(opts.close_delay_secs as u64), &|| {
-            keep() || now() || other_game()
-        });
-        // Un autre jeu du même launcher a été lancé pendant le compte à rebours.
-        if other_game() {
-            return finish(Outcome::LauncherKept(KeepReason::OtherGame), None);
-        }
-        if keep() {
-            return finish(Outcome::LauncherKept(KeepReason::UserChoice), None);
-        }
-        if close_launcher(game.source) {
-            finish(Outcome::LauncherClosed, None)
-        } else {
-            finish(Outcome::CloseFailed, None)
+        if std::panic::catch_unwind(run).is_err() {
+            config::log(format!(
+                "[{fail_id}] erreur interne pendant le suivi du jeu"
+            ));
+            let _ = fail_tx.send(RunEvent::Finished {
+                id: fail_id,
+                outcome: Outcome::Failed,
+                message: Some("erreur interne pendant le suivi (voir le journal)".into()),
+            });
+            fail_ctx.request_repaint();
         }
     });
+}
+
+/// Un autre jeu du même launcher tourne-t-il (lancé ou non par PlayNow) ? Le fermer
+/// interromprait cette partie.
+fn other_game_running(
+    sys: &System,
+    game: &Game,
+    siblings: &[std::path::PathBuf],
+) -> Option<String> {
+    if game.source == Source::Steam
+        && let Some(app) = steam_running_appid()
+        && Some(app) != game.steam_appid
+    {
+        return Some(format!("un autre jeu Steam est en cours ({app})"));
+    }
+    siblings
+        .iter()
+        .filter(|d| d.is_dir())
+        .find(|d| game_running(sys, d, game.source, &[]))
+        .map(|d| format!("un autre jeu tourne ({})", d.display()))
 }
 
 /// Lance les programmes associés au jeu qui ne tournent pas déjà.
@@ -393,7 +473,7 @@ fn start(method: &LaunchMethod) -> Result<(), String> {
         }
         LaunchMethod::Exe { path, args, cwd } => {
             let mut cmd = std::process::Command::new(path);
-            cmd.args(args);
+            add_args(&mut cmd, args);
             if let Some(cwd) = cwd {
                 cmd.current_dir(cwd);
             }
@@ -405,6 +485,28 @@ fn start(method: &LaunchMethod) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Ajoute les arguments. Sous Windows, `--exec=launch X` est passé exactement sous la forme
+/// `--exec="launch X"` attendue par Battle.net (la mise entre guillemets automatique
+/// donnerait `"--exec=launch X"`).
+fn add_args(cmd: &mut std::process::Command, args: &[String]) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        for a in args {
+            match a.strip_prefix("--exec=") {
+                Some(v) if !v.contains('"') => {
+                    cmd.raw_arg(format!("--exec=\"{v}\""));
+                }
+                _ => {
+                    cmd.arg(a);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    cmd.args(args);
 }
 
 fn refresh(sys: &mut System) {
@@ -675,6 +777,38 @@ mod tests {
         noms(rx)
     }
 
+    /// Un autre jeu du même launcher tourne encore : le launcher n'est pas fermé.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn launcher_garde_si_un_autre_jeu_tourne() {
+        let mut launcher = faux_launcher();
+        let other = faux_jeu("autre-jeu", 30);
+        let other_dir = other.install_dir.clone().unwrap();
+        let mut other_proc = std::process::Command::new("/bin/sh")
+            .arg(other_dir.join("jeu.sh"))
+            .spawn()
+            .unwrap();
+        let ev = lancer(
+            "jeu-principal",
+            4,
+            RunOptions {
+                close_launcher: true,
+                close_delay_secs: 1,
+                only_if_started_by_us: false,
+                siblings: vec![other_dir],
+            },
+        );
+        assert_eq!(
+            ev.last().map(String::as_str),
+            Some("Finished:LauncherKept(OtherGame)")
+        );
+        let _ = other_proc.kill();
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        let _ = other_proc.wait();
+    }
+
     /// Partie complète puis fermeture du launcher (déjà ouvert) : `cargo test -- --ignored`.
     #[test]
     #[ignore]
@@ -688,6 +822,7 @@ mod tests {
                 close_launcher: true,
                 close_delay_secs: 2,
                 only_if_started_by_us: false,
+                siblings: Vec::new(),
             },
         );
         assert_eq!(
@@ -712,6 +847,7 @@ mod tests {
             close_launcher: close,
             close_delay_secs: 1,
             only_if_started_by_us: only,
+            siblings: Vec::new(),
         };
         let mut launcher = faux_launcher();
         let ev = lancer("desactive", 3, opts(false, false));
@@ -738,6 +874,7 @@ mod tests {
                 close_launcher: true,
                 close_delay_secs: 30,
                 only_if_started_by_us: false,
+                siblings: Vec::new(),
             },
             control.clone(),
             tx,
@@ -779,6 +916,7 @@ mod tests {
             close_launcher: true,
             close_delay_secs: 20,
             only_if_started_by_us: false,
+            siblings: Vec::new(),
         };
         let (tx_a, rx_a) = std::sync::mpsc::channel();
         launch(
@@ -835,6 +973,7 @@ mod tests {
                 close_launcher: true,
                 close_delay_secs: 600,
                 only_if_started_by_us: false,
+                siblings: Vec::new(),
             },
             control.clone(),
             tx,
@@ -876,6 +1015,7 @@ mod tests {
                 close_launcher: false,
                 close_delay_secs: 1,
                 only_if_started_by_us: false,
+                siblings: Vec::new(),
             },
             Arc::new(Control::default()),
             tx,

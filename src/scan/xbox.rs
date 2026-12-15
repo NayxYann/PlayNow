@@ -64,15 +64,14 @@ pub fn scan() -> Vec<Game> {
     let script = "Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.InstallLocation -and \
                   (Test-Path (Join-Path $_.InstallLocation 'MicrosoftGame.config')) } | \
                   ForEach-Object { $_.PackageFamilyName + '|' + $_.InstallLocation }";
-    let Ok(out) = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW);
+    let Some((_, stdout)) = super::output_timeout(cmd, std::time::Duration::from_secs(60)) else {
         return Vec::new();
     };
     let mut games: Vec<Game> = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in String::from_utf8_lossy(&stdout).lines() {
         let Some((family, dir)) = line.trim().split_once('|') else {
             continue;
         };
