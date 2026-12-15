@@ -1,3 +1,12 @@
+## PlayNow 1.3.5
+
+### Masquer des jeux
+
+- **Clic droit → « Masquer »** sur un jeu : il disparaît de la bibliothèque, de la recherche, des compteurs et des jeux récents de la zone de notification, sans être désinstallé.
+- Les jeux masqués se retrouvent dans **« Masqués »** (barre de gauche, visible dès qu'un jeu est masqué) : clic droit → « Afficher à nouveau ».
+- Liste aussi dans **Paramètres → Jeux → Jeux masqués**, avec un bouton « Afficher » par jeu et « Tout afficher ».
+- La page « Lancement des jeux » des paramètres s'appelle maintenant « Jeux ».
+
 ## PlayNow 1.3.4
 
 ### Thème violet

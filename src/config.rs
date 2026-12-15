@@ -184,6 +184,9 @@ pub struct Settings {
     pub sgdb_excluded: Vec<Source>,
     /// Porofessor avec les jeux Riot (Intégrations → Riot Games).
     pub porofessor: PorofessorSettings,
+    /// Jeux masqués de la bibliothèque (identifiants), à réafficher depuis « Masqués »
+    /// ou Paramètres → Jeux.
+    pub hidden_games: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,6 +242,7 @@ impl Default for Settings {
             sgdb_key: String::new(),
             sgdb_all_covers: false,
             sgdb_excluded: Vec::new(),
+            hidden_games: Vec::new(),
             porofessor: PorofessorSettings::default(),
         }
     }

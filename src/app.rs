@@ -35,6 +35,8 @@ enum Filter {
     All,
     Recent,
     Source(Source),
+    /// Jeux masqués (pour les réafficher).
+    Hidden,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,7 +76,7 @@ impl SettingsPage {
     fn label(self) -> &'static str {
         match self {
             SettingsPage::General => "Général",
-            SettingsPage::Games => "Lancement des jeux",
+            SettingsPage::Games => "Jeux",
             SettingsPage::Appearance => "Apparence",
             SettingsPage::Covers => "Jaquettes",
             SettingsPage::About => "À propos",
@@ -139,6 +141,9 @@ enum Action {
     /// Jeu ajouté à la main : modifier / retirer.
     EditManual(String),
     RemoveManual(String),
+    /// Masquer / réafficher un jeu dans la bibliothèque.
+    Hide(String),
+    Unhide(String),
 }
 
 /// Fenêtre « Ajouter un jeu » / « Modifier le jeu » (jeux ajoutés à la main).
@@ -588,7 +593,7 @@ impl PlayNowApp {
         let mut list: Vec<&Game> = self
             .games
             .iter()
-            .filter(|g| g.last_played.is_some())
+            .filter(|g| g.last_played.is_some() && !self.is_hidden(&g.id))
             .collect();
         list.sort_by_key(|g| std::cmp::Reverse(g.last_played));
         list.iter()
@@ -1245,6 +1250,24 @@ impl PlayNowApp {
                 config::save_library(&self.games);
                 self.refresh_tray();
             }
+            Action::Hide(id) => {
+                if !self.settings.hidden_games.contains(&id) {
+                    let name = self.name_of(&id);
+                    self.settings.hidden_games.push(id);
+                    self.notify(
+                        NoticeKind::Info,
+                        format!(
+                            "« {name} » est masqué. Pour le réafficher : « Masqués » dans la \
+                             barre de gauche, ou Paramètres → Jeux."
+                        ),
+                    );
+                    self.refresh_tray();
+                }
+            }
+            Action::Unhide(id) => {
+                self.settings.hidden_games.retain(|h| *h != id);
+                self.refresh_tray();
+            }
         }
     }
 
@@ -1293,6 +1316,9 @@ impl PlayNowApp {
             self.auto_tried.clear();
             self.queue_auto_covers();
         }
+        if old.hidden_games != new.hidden_games {
+            self.refresh_tray();
+        }
         let enabled = |s: &Settings| Source::ALL.map(|src| s.integration(src).enabled);
         if enabled(&old) != enabled(&new) {
             self.start_scan();
@@ -1300,6 +1326,15 @@ impl PlayNowApp {
 
         config::save_settings(&self.settings);
         self.saved_settings = self.settings.clone();
+    }
+
+    fn is_hidden(&self, id: &str) -> bool {
+        self.settings.hidden_games.iter().any(|h| h == id)
+    }
+
+    /// Nombre de jeux masqués encore présents dans la bibliothèque.
+    fn hidden_count(&self) -> usize {
+        self.games.iter().filter(|g| self.is_hidden(&g.id)).count()
     }
 
     /// Jeux visibles avec le filtre, la recherche et le tri actuels.
@@ -1312,8 +1347,9 @@ impl PlayNowApp {
             .filter(|(_, g)| {
                 g.source != Source::Manual || self.settings.integration(Source::Manual).enabled
             })
+            .filter(|(_, g)| (filter == Filter::Hidden) == self.is_hidden(&g.id))
             .filter(|(_, g)| match filter {
-                Filter::All => true,
+                Filter::All | Filter::Hidden => true,
                 Filter::Recent => g.last_played.is_some(),
                 Filter::Source(s) => g.source == s,
             })
@@ -1616,12 +1652,15 @@ impl PlayNowApp {
 
     fn sidebar_library(&mut self, ui: &mut egui::Ui) {
         side_title(ui, "BIBLIOTHÈQUE");
-        let total = self.games.len();
+        let shown = |g: &&Game| !self.is_hidden(&g.id);
+        let total = self.games.iter().filter(shown).count();
         let recent = self
             .games
             .iter()
+            .filter(shown)
             .filter(|g| g.last_played.is_some())
             .count();
+        let hidden = self.hidden_count();
         if sidebar_item(
             ui,
             self.filter == Filter::All,
@@ -1646,11 +1685,31 @@ impl PlayNowApp {
         {
             self.filter = Filter::Recent;
         }
+        if hidden > 0
+            && sidebar_item(
+                ui,
+                self.filter == Filter::Hidden,
+                Some(icons::EYE_OFF),
+                "Masqués",
+                Some(hidden),
+                p().muted,
+            )
+            .clicked()
+        {
+            self.filter = Filter::Hidden;
+        }
+        if hidden == 0 && self.filter == Filter::Hidden {
+            self.filter = Filter::All;
+        }
         ui.add_space(14.0);
         side_title(ui, "SOURCES");
         let icons = self.source_textures();
         for s in self.settings.sources() {
-            let n = self.games.iter().filter(|g| g.source == s).count();
+            let n = self
+                .games
+                .iter()
+                .filter(|g| g.source == s && !self.is_hidden(&g.id))
+                .count();
             if n == 0 || !self.settings.integration(s).enabled {
                 continue;
             }
@@ -1857,6 +1916,7 @@ impl PlayNowApp {
                             Filter::All => ("Résultats".to_string(), p().accent),
                             Filter::Recent => ("Joués récemment".to_string(), p().accent),
                             Filter::Source(s) => (s.label().to_string(), s.color()),
+                            Filter::Hidden => ("Jeux masqués".to_string(), p().muted),
                         };
                         section_title(ui, &title, Some(list.len()), color);
                         if list.is_empty() {
@@ -2047,7 +2107,8 @@ impl PlayNowApp {
                 actions.push(Action::Launch(game.id.clone()));
             }
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            resp.context_menu(|ui| game_menu(ui, game, session.is_some(), actions));
+            let hidden = self.is_hidden(&game.id);
+            resp.context_menu(|ui| game_menu(ui, game, session.is_some(), hidden, actions));
         }
     }
 
@@ -2218,7 +2279,8 @@ impl PlayNowApp {
         let resp = resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(game_tooltip(game));
-        resp.context_menu(|ui| game_menu(ui, game, session.is_some(), actions));
+        let hidden = self.is_hidden(&game.id);
+        resp.context_menu(|ui| game_menu(ui, game, session.is_some(), hidden, actions));
     }
 
     // ------------------------------------------------------------ sélecteur de jaquette
@@ -2734,6 +2796,14 @@ impl PlayNowApp {
         let sgdb_status = self.sgdb_status.clone();
         let sgdb_checking = self.sgdb_rx.is_some();
         let mut sgdb_check = false;
+        // Jeux masqués encore dans la bibliothèque : (identifiant, nom, source).
+        let mut hidden_games: Vec<(String, String, Source)> = self
+            .games
+            .iter()
+            .filter(|g| self.is_hidden(&g.id))
+            .map(|g| (g.id.clone(), g.name.clone(), g.source))
+            .collect();
+        hidden_games.sort_by_key(|h| h.1.to_lowercase());
         let s = &mut self.settings;
         match page {
             SettingsPage::General => {
@@ -2822,6 +2892,42 @@ impl PlayNowApp {
                          4. Quand le jeu se ferme, il ferme le launcher après le délai choisi \
                          dans les Intégrations (annulable depuis le bandeau).",
                     );
+                });
+                group(ui, "Jeux masqués", |ui| {
+                    if hidden_games.is_empty() {
+                        hint(
+                            ui,
+                            "Aucun jeu masqué. Clic droit sur un jeu → « Masquer » pour le retirer \
+                             de la bibliothèque sans le désinstaller.",
+                        );
+                        return;
+                    }
+                    hint(
+                        ui,
+                        "Ces jeux n'apparaissent plus dans la bibliothèque ni dans la recherche. \
+                         On les retrouve aussi dans « Masqués », dans la barre de gauche.",
+                    );
+                    ui.add_space(4.0);
+                    for (id, name, source) in &hidden_games {
+                        ui.horizontal(|ui| {
+                            ui.label(fonts_label(name));
+                            ui.label(RichText::new(source.label()).size(12.0).color(p().muted));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button(format!("{}   Afficher", icons::EYE)).clicked() {
+                                        s.hidden_games.retain(|h| h != id);
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    if hidden_games.len() > 1 {
+                        ui.add_space(4.0);
+                        if ui.button("Tout afficher").clicked() {
+                            s.hidden_games.clear();
+                        }
+                    }
                 });
             }
             SettingsPage::Appearance => {
@@ -4091,7 +4197,11 @@ impl PlayNowApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let covers_left = self.auto_pending.len();
-                let mut text = format!("{} jeux", self.games.len());
+                let hidden = self.hidden_count();
+                let mut text = format!("{} jeux", self.games.len() - hidden);
+                if hidden > 0 {
+                    text = format!("{text} · {hidden} masqué(s)");
+                }
                 if covers_left > 0 {
                     text = format!("{covers_left} jaquette(s) en recherche · {text}");
                 }
@@ -4277,7 +4387,13 @@ impl eframe::App for PlayNowApp {
 // ---------------------------------------------------------------- menu d'un jeu
 
 /// Menu du clic droit (grille et liste).
-fn game_menu(ui: &mut egui::Ui, game: &Game, running: bool, actions: &mut Vec<Action>) {
+fn game_menu(
+    ui: &mut egui::Ui,
+    game: &Game,
+    running: bool,
+    hidden: bool,
+    actions: &mut Vec<Action>,
+) {
     ui.set_min_width(250.0);
     ui.label(fonts_label(&game.name));
     ui.label(
@@ -4329,6 +4445,17 @@ fn game_menu(ui: &mut egui::Ui, game: &Game, running: bool, actions: &mut Vec<Ac
             "Ouvrir le dossier du jeu",
             Action::OpenFolder(id.clone()),
         );
+    }
+    ui.separator();
+    if hidden {
+        item(
+            ui,
+            icons::EYE,
+            "Afficher à nouveau",
+            Action::Unhide(id.clone()),
+        );
+    } else {
+        item(ui, icons::EYE_OFF, "Masquer", Action::Hide(id.clone()));
     }
     if game.source == Source::Manual {
         ui.separator();
